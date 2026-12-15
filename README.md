@@ -1,25 +1,56 @@
 <!-- SPDX-License-Identifier: MIT -->
 
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
-[![Go](https://img.shields.io/badge/go-1.27%2B-00ADD8.svg)](./go.mod)
-[![Live Venue](https://img.shields.io/badge/live-xynthex.quantstratum.com-brightgreen)](https://xynthex.quantstratum.com)
 [![Go Reference](https://pkg.go.dev/badge/github.com/quantstratum/xynthex-go.svg)](https://pkg.go.dev/github.com/quantstratum/xynthex-go)
+[![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-go)](https://github.com/quantstratum/xynthex-go/releases)
+[![Go](https://img.shields.io/badge/go-1.27%2B-00ADD8.svg)](./go.mod)
+[![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-go.svg)](https://github.com/quantstratum/xynthex-go/stargazers)
+[![Issues](https://img.shields.io/github/issues/quantstratum/xynthex-go.svg)](https://github.com/quantstratum/xynthex-go/issues)
+[![PRs](https://img.shields.io/github/issues-pr/quantstratum/xynthex-go.svg)](https://github.com/quantstratum/xynthex-go/pulls)
+[![Live Exchange](https://img.shields.io/badge/live-xynthex.quantstratum.com-brightgreen)](https://xynthex.quantstratum.com)
 
 # xynthex-go
 
 Official Go client library for the **Xynthex** deterministic multi-instrument exchange and live trading laboratory.
 
-`xynthex-go` provides wire-accurate, zero-float, context-aware Go clients for all five Xynthex gateways: **REST**, **WebSocket**, **FIX 4.4**, **SBE Order Entry (FIXP)**, and **SBE Market Data**. All prices, quantities, cash quanta, and decimals use exact 64-bit and 128-bit integer or scaled decimal types (`types.U64`, `types.I64`, `types.Uint128`, `types.Int128`, `types.Dec128`).
+`xynthex-go` provides wire-accurate, zero-float, context-aware Go clients for all five TLS gateways exposed by Xynthex: **REST**, **WebSocket**, **FIX 4.4**, **SBE Market Data**, and **SBE Order Entry (FIXP)**. Built with a standard-library-first architecture and exact 64-bit and 128-bit numeric primitives, it is designed for market makers, cross-product arbitrageurs, risk engines, and quantitative research systems trading across Xynthex's spot, dated futures, perpetual swap, and European option chain books.
+
+## Key Features
+
+- **Complete Coverage of All Five TLS Gateways**:
+  - **REST (`rest`)**: Typed read-only client for public endpoint discovery (`/auth/config`), venue status, OpenAPI 3.1.0 schema, instruments, L2 books, trades, OHLCV candles, index series, marks, funding, triggers, and account equity.
+  - **WebSocket (`ws`)**: Full-duplex JSON streaming for L2 snapshots/deltas, trades, reference feeds, definitions, account state, order entry, conditional triggers, and execution report replay.
+  - **FIX 4.4 (`fix`)**: Wire-exact `SOH` (`0x01`) codec with BodyLength (`9`) and CheckSum (`10`) validation, dynamic `SenderCompID` (`ACC<account_id>`), session lifecycle (`A`, `5`, `0`, `1`), orders (`D`, `F`, `G`), security list (`x`), and account report replay (`U1`).
+  - **SBE Market Data (`sbe.MdClient`)**: Low-latency binary market data over 4-byte little-endian length framing and SBE 1.0 (schema `22617` v3, templates `1..24`).
+  - **SBE Order Entry / FIXP (`sbe.OeClient`)**: Binary order entry and trigger management over 6-byte big-endian SOFH (`0xEB50`), FIXP session layer (schema `2748` v0), and SBE 1.0 application templates (`100..129`).
+- **Zero `float64` in Financial Types**:
+  - All prices, quantities, cash quanta, ticks, and scaled decimals are represented using exact integer and decimal primitives (`types.U64`, `types.I64`, `types.Uint128`, `types.Int128`, `types.Dec128`).
+  - Lossless round-tripping across JSON decimal strings, FIX decimal tags, and little-endian SBE binary fields.
+- **Stdlib-First Minimal Dependency Footprint**:
+  - Four of the five packages (`types`, `rest`, `fix`, `sbe`) use **zero third-party dependencies**, relying exclusively on the Go standard library (`net/http`, `crypto/tls`, `encoding/binary`, `math/big`).
+  - Only `ws` depends on a single external module (`github.com/coder/websocket`).
+- **`context.Context` Everywhere**:
+  - Every network dial, handshake, HTTP request, and framed read/write honors `context.Context` cancellation and deadlines.
+- **Unified S1 Reason Codes (`0..31`)**:
+  - Consistent rejection taxonomy across REST (`*types.APIError`), WebSocket (`ErrorMsg` / reject frames), FIX 4.4, SBE-MD (`MdLogonReject`, `SubscribeReject`), and SBE-OE (`OrderRejected`, `CancelRejected`, `ReplaceRejected`, `EdgeReject`, `TriggerRejected`) via `types.ReasonCode` and `types.ParseReasonCode`.
+- **Race-Tested and Concurrency-Safe**:
+  - Guarded read/write paths on stateful session clients, verified under `go test -race -count=1 ./...` on both Linux and macOS CI.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    App["Go Trading Bot / Research Client"] --> REST["rest\nHTTPS /api/v1/*"]
+    App["Go Trading Bot / Research Client"] --> REST["rest\nHTTPS /api/v1/* & /auth/config"]
     App --> WS["ws\nWSS /ws JSON"]
     App --> FIX["fix\nFIX 4.4 over TLS :9878"]
-    App --> SBEOE["sbe.OeClient\nFIXP + SOFH over TLS :9879"]
+    App --> SBEOE["sbe.OeClient\nSOFH + FIXP + SBE over TLS :9879"]
     App --> SBEMD["sbe.MdClient\n4B LE + SBE over TLS :9880"]
+
+    REST --> Types["types\nU64, I64, Uint128, Int128, Dec128,\nReasonCode (0..31), Enums"]
+    WS --> Types
+    FIX --> Types
+    SBEOE --> Types
+    SBEMD --> Types
 
     REST --> Edge["xynthex.quantstratum.com\n(Unified Ed25519 API Keys)"]
     WS --> Edge
@@ -28,27 +59,56 @@ flowchart LR
     SBEMD --> Edge
 ```
 
-## Supported Protocols & Endpoints
+## Packages
 
-| Protocol | Package | Default Endpoint | Transport & Framing | Authentication |
-|---|---|---|---|---|
-| **REST API** | `rest` | `https://xynthex.quantstratum.com/api/v1` | HTTPS (`GET`, JSON) | `Authorization: Bearer <token>` (public: `/status`, `/openapi.json`, `/auth/config`) |
-| **WebSocket** | `ws` | `wss://xynthex.quantstratum.com/ws` | WSS, UTF-8 JSON text frames | `token` in initial `hello` frame |
-| **FIX 4.4** | `fix` | `xynthex.quantstratum.com:9878` | FIX 4.4 (`SOH`, `8=FIX.4.4`) over TLS | `Username (553)` = account ID, `Password (554)` = token |
-| **SBE Order Entry** | `sbe` | `xynthex.quantstratum.com:9879` | SOFH (6B BE `0xEB50`) + FIXP (`2748` v0) + SBE (`22617` v3) over TLS | `Credentials (100)` inside FIXP Negotiate & Establish |
-| **SBE Market Data** | `sbe` | `xynthex.quantstratum.com:9880` | 4-byte LE length prefix + SBE (`22617` v3) over TLS | `token` in `MdLogon (1)` |
+| Package | Import Path | Role | External Dependencies |
+|---|---|---|---|
+| `types` | `github.com/quantstratum/xynthex-go/types` | Exact numeric primitives (`U64`, `I64`, `Uint128`, `Int128`, `Dec128`), S1 reason codes (`0..31`), protocol enums, `APIError`, and default TLS endpoints | None (stdlib only) |
+| `rest` | `github.com/quantstratum/xynthex-go/rest` | Concurrency-safe HTTPS REST client for `/auth/config` and all `/api/v1/*` endpoints with typed JSON models | None (stdlib only) |
+| `ws` | `github.com/quantstratum/xynthex-go/ws` | Typed WebSocket client covering `Hello`/`Welcome` handshake, market-data subscriptions, order entry, triggers, and replay | `github.com/coder/websocket` |
+| `fix` | `github.com/quantstratum/xynthex-go/fix` | FIX 4.4 `SOH` wire codec, checksum and length validation, typed message parser, and TLS TCP order-entry client | None (stdlib only) |
+| `sbe` | `github.com/quantstratum/xynthex-go/sbe` | SOFH and 4B-LE framing, FIXP (`2748` v0) session codec, SBE-MD (`1..24`) and SBE-OE (`100..129`) codecs (`22617` v3), and TLS clients | None (stdlib only) |
+
+## Live Public Instance & Endpoints
+
+A live public Xynthex venue is hosted at **[https://xynthex.quantstratum.com](https://xynthex.quantstratum.com)**. Sign in with Google OIDC or create a 24-hour guest account in the web terminal to issue a unified Ed25519 API key that authenticates across all five gateways.
+
+| Gateway / Endpoint | Package | Default Address | Transport & Framing | Authentication | Frame Limit |
+|---|---|---|---|---|---|
+| **Endpoint Discovery** | `rest` | `https://xynthex.quantstratum.com/auth/config` | HTTPS (`GET`, JSON) | Public (none) | Standard HTTP |
+| **REST API** | `rest` | `https://xynthex.quantstratum.com/api/v1/*` | HTTPS (`GET`, JSON) | `Authorization: Bearer <token>` (public: `/status`, `/openapi.json`) | Standard HTTP |
+| **WebSocket** | `ws` | `wss://xynthex.quantstratum.com/ws` | WSS, UTF-8 JSON text frames (protocol v1) | `token` in initial `hello` frame | 64 KiB client TX / 4 MiB RX |
+| **FIX 4.4 Order Entry** | `fix` | `xynthex.quantstratum.com:9878` | FIX 4.4 (`SOH`, `8=FIX.4.4`) over TLS 1.2+ | `SenderCompID=ACC<id>`, `Username (553)=<id>`, `Password (554)=<token>` | 4 MiB (`MaxMessageBytes`) |
+| **SBE Order Entry (FIXP)** | `sbe` | `xynthex.quantstratum.com:9879` | SOFH (6B BE `0xEB50`) + FIXP (`2748` v0) + SBE (`22617` v3) over TLS 1.2+ | `Credentials (100)` inside FIXP Negotiate & Establish | 4 KiB (`MaxSBEOEFrameBytes`) |
+| **SBE Market Data** | `sbe` | `xynthex.quantstratum.com:9880` | 4-byte LE length prefix + SBE (`22617` v3) over TLS 1.2+ | `token` in `MdLogon (1)` | 64 KiB (`MaxSBEMDFrameBytes`) |
+
+## Exact Units & Wire Numeric Model
+
+Xynthex never uses binary floating-point numbers (`float64`) for prices, quantities, cash balances, or settlement values. Every client package shares the exact numeric types defined in `types`:
+
+| Go Type | Underlying Representation | Wire Encoding (JSON / SBE) | Typical Usage |
+|---|---|---|---|
+| `types.U64` | `uint64` | JSON decimal string / 8B LE `uint64` | Quantities (`Lots`), order IDs, client order IDs, timestamps, sequences |
+| `types.I64` | `int64` | JSON signed decimal string / 8B LE `int64` | Signed positions, net deltas |
+| `types.Uint128` | `{Lo uint64, Hi uint64}` | JSON decimal string / 16B LE `Ticks128` | Limit prices, trigger levels, unsigned tick quantities |
+| `types.Int128` | `{Lo uint64, Hi int64}` (two's complement) | JSON signed decimal string / 16B LE `Quanta128` | Cash quanta (`CashQ`), realized/unrealized PnL, cumulative cash |
+| `types.Dec128` | `{Lo uint64, Hi int64, Scale uint8}` (`mantissa * 10^-Scale`) | JSON exact decimal string / 17B SBE `Dec128` | `XYZQuantum`, funding rates, mark parameters, exact decimal fields |
+
+Handshake responses across every gateway (`rest.RunAnswer`, `ws.WelcomeMsg`, `fix.LogonMessage`, `sbe.MdLogonAck`, `sbe.SessionInfo`) report the venue's active `CashDecimals` and `XYZQuantum` so clients can convert between raw wire quanta and display units without precision loss.
 
 ## Installation
 
-Requires Go 1.27 or newer:
+Requires **Go 1.27** or newer (matching [`go.mod`](./go.mod)):
 
 ```sh
-go get github.com/quantstratum/xynthex-go@latest
+go get github.com/quantstratum/xynthex-go@v0.1.0
 ```
 
 ## Quick Start
 
-### 1. REST API
+Set your Ed25519 API key in `XYNTHEX_TOKEN` (and numeric account ID for FIX / SBE-OE). All clients default to the live TLS endpoints at `xynthex.quantstratum.com`.
+
+### 1. REST API (`rest`)
 
 ```go
 package main
@@ -58,13 +118,23 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"time"
 
 	"github.com/quantstratum/xynthex-go/rest"
 )
 
 func main() {
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
 	client := rest.NewClient(rest.WithToken(os.Getenv("XYNTHEX_TOKEN")))
+
+	cfg, err := client.AuthConfig(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("api=%s fix=%s sbe-oe=%s sbe-md=%s\n",
+		cfg.APIOrigin, cfg.FIXEndpoint, cfg.SBEOEEndpoint, cfg.SBEMDEndpoint)
 
 	status, err := client.Status(ctx)
 	if err != nil {
@@ -80,7 +150,7 @@ func main() {
 }
 ```
 
-### 2. WebSocket (Market Data & Order Entry)
+### 2. WebSocket (`ws`)
 
 ```go
 client, welcome, err := ws.Dial(ctx, ws.DialOptions{
@@ -92,9 +162,13 @@ if err != nil {
 defer client.Close()
 fmt.Printf("connected feed=%d cashDecimals=%d\n", welcome.Feed, welcome.CashDecimals)
 
-_ = client.Subscribe(ctx, 1, "instruments", []uint32{1})
-_ = client.OpenSession(ctx, 2, types.CodOn)
-_ = client.NewOrder(ctx, ws.NewOrderReq{
+if err := client.Subscribe(ctx, 1, types.SubScopeInstruments.WSString(), []uint32{1}); err != nil {
+	log.Fatal(err)
+}
+if err := client.OpenSession(ctx, 2, types.CodOn); err != nil {
+	log.Fatal(err)
+}
+if err := client.NewOrder(ctx, ws.NewOrderReq{
 	ReqID:      1,
 	ClOrdID:    1001,
 	Instrument: 1,
@@ -103,16 +177,21 @@ _ = client.NewOrder(ctx, ws.NewOrderReq{
 	OrdType:    types.OrdTypeLimit.WSString(),
 	Price:      types.Uint128FromUint64(10000),
 	Tif:        types.TifGTC.WSString(),
-})
+}); err != nil {
+	log.Fatal(err)
+}
+
 msg, err := client.ReadMessage(ctx)
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Printf("received ws message type=%s\n", msg.MessageType())
 ```
 
-### 3. FIX 4.4 Order Entry
+### 3. FIX 4.4 Order Entry (`fix`)
 
 ```go
-client, err := fix.Dial(ctx, fix.DialOptions{
-	AccountID: 7,
-})
+client, err := fix.Dial(ctx, fix.DialOptions{AccountID: 7})
 if err != nil {
 	log.Fatal(err)
 }
@@ -127,9 +206,57 @@ if err != nil {
 	log.Fatal(err)
 }
 fmt.Printf("FIX logged on: cashDecimals=%d xyzQuantum=%s\n", ack.CashDecimals, ack.XYZQuantum)
+
+secID := uint32(1)
+if _, err := client.NewOrderSingle(ctx, fix.NewOrderSingleRequest{
+	ClOrdID:     1001,
+	SecurityID:  &secID,
+	Side:        types.SideBuy,
+	OrderQty:    10,
+	OrdType:     "2",
+	Price:       "100.00",
+	TimeInForce: types.TifGTC.FIXString(),
+}); err != nil {
+	log.Fatal(err)
+}
+
+msg, err := client.ReadMessage(ctx)
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Printf("received FIX MsgType=%s\n", msg.FIXMsgType())
+_ = client.Logout(ctx, "done")
 ```
 
-### 4. SBE Order Entry (FIXP + SOFH)
+### 4. SBE Market Data (`sbe.MdClient`)
+
+```go
+md, ack, err := sbe.DialMD(ctx, sbe.MdDialOptions{
+	Token: os.Getenv("XYNTHEX_TOKEN"),
+})
+if err != nil {
+	log.Fatal(err)
+}
+defer md.Close()
+fmt.Printf("SBE-MD feed=%d protocol=%d cashDecimals=%d\n",
+	ack.Feed, ack.ProtocolVersion, ack.CashDecimals)
+
+if err := md.Subscribe(ctx, sbe.Subscribe{
+	RequestID:   1,
+	Scope:       types.SubScopeInstruments,
+	Instruments: []uint32{1},
+}); err != nil {
+	log.Fatal(err)
+}
+
+msg, err := md.ReadMessage(ctx)
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Printf("received SBE-MD template=%d\n", msg.MDTemplateID())
+```
+
+### 5. SBE Order Entry / FIXP (`sbe.OeClient`)
 
 ```go
 oe, estAck, err := sbe.DialOE(ctx, sbe.OeDialOptions{
@@ -143,7 +270,7 @@ if err != nil {
 defer oe.Close()
 fmt.Printf("FIXP established: nextSeqNo=%d\n", estAck.NextSeqNo)
 
-_ = oe.NewOrder(ctx, sbe.NewOrder{
+if err := oe.NewOrder(ctx, sbe.NewOrder{
 	ClOrdID:    1001,
 	Instrument: 1,
 	Side:       types.SideBuy,
@@ -151,28 +278,21 @@ _ = oe.NewOrder(ctx, sbe.NewOrder{
 	OrdType:    types.OrdTypeLimit,
 	Price:      types.Uint128FromUint64(10000),
 	Tif:        types.TifGTC,
-})
+}); err != nil {
+	log.Fatal(err)
+}
+
 frame, err := oe.ReadFrame(ctx)
-```
-
-### 5. SBE Market Data
-
-```go
-md, mdAck, err := sbe.DialMD(ctx, sbe.MdDialOptions{
-	Token: os.Getenv("XYNTHEX_TOKEN"),
-})
 if err != nil {
 	log.Fatal(err)
 }
-defer md.Close()
-fmt.Printf("SBE-MD feed=%d protocol=%d\n", mdAck.Feed, mdAck.ProtocolVersion)
-
-_ = md.Subscribe(ctx, sbe.Subscribe{
-	RequestID:   1,
-	Scope:       types.SubScopeInstruments,
-	Instruments: []uint32{1},
-})
-mdMsg, err := md.ReadMessage(ctx)
+switch {
+case frame.App != nil:
+	fmt.Printf("received SBE-OE app template=%d\n", frame.App.OETemplateID())
+case frame.FIXP != nil:
+	fmt.Printf("received FIXP session template=%d\n", frame.FIXP.FIXPTemplateID())
+}
+_ = oe.Terminate(ctx, 0, "done")
 ```
 
 ## Repository Layout
@@ -180,23 +300,41 @@ mdMsg, err := md.ReadMessage(ctx)
 ```text
 xynthex-go/
 ├── types/                # Exact numeric types (U64, I64, Uint128, Int128, Dec128), S1 reason codes, enums
-├── rest/                 # HTTPS REST client (/auth/config, /api/v1/*) and JSON models
-├── ws/                   # WSS client, Hello/Welcome handshake, market data & order entry frames
-├── fix/                  # FIX 4.4 SOH codec, checksum validation, and TLS order-entry client
+├── rest/                 # HTTPS REST client (/auth/config, /api/v1/*) and JSON response models
+├── ws/                   # WSS client, Hello/Welcome handshake, market data, orders, and triggers
+├── fix/                  # FIX 4.4 SOH codec, checksum validation, message parser, and TLS client
 ├── sbe/                  # SOFH/4B-LE framing, FIXP (2748 v0), SBE-MD (1..24), SBE-OE (100..129), TLS clients
 ├── rules/                # Repository engineering standards (global_rules.md)
-├── .github/workflows/    # GitHub Actions CI (Linux & macOS)
-├── Makefile              # fmt-check, vet, test (-race), build, pre-push
+├── .github/workflows/    # GitHub Actions CI matrix (ubuntu-latest & macos-latest)
+├── Makefile              # fmt, fmt-check, vet, test (-race), build, pre-push
+├── go.mod                # Go 1.27 module definition
 └── LICENSE               # MIT License
 ```
 
 ## Building & Verification
 
+Run the full local verification suite before pushing:
+
 ```sh
 make pre-push
 ```
 
-`make pre-push` runs `gofmt` verification, `go vet ./...`, `go test -race -count=1 ./...`, and `go build ./...`.
+`make pre-push` executes:
+
+1. `gofmt -l .` formatting verification (`fmt-check`)
+2. `go vet ./...` static analysis (`vet`)
+3. `go test -race -count=1 ./...` unit and wire-codec tests with the race detector enabled (`test`)
+4. `go build ./...` full package compilation (`build`)
+
+GitHub Actions CI ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)) enforces `make pre-push` on both `ubuntu-latest` and `macos-latest`.
+
+## Documentation
+
+- [Go Package Reference (pkg.go.dev)](https://pkg.go.dev/github.com/quantstratum/xynthex-go)
+- [Xynthex Exchange Repository](https://github.com/quantstratum/xynthex)
+- [Live Xynthex Trading Terminal](https://xynthex.quantstratum.com)
+- [Live OpenAPI 3.1.0 Specification](https://xynthex.quantstratum.com/api/v1/openapi.json)
+- [Engineering Standards](./rules/global_rules.md)
 
 ## License
 
@@ -208,4 +346,5 @@ MIT; see [LICENSE](./LICENSE).
 - **Email:** joaquin.bejar@quantstratum.com
 - **Telegram:** `@joaquin_bejar`
 - **Repository:** https://github.com/quantstratum/xynthex-go
+- **Documentation:** https://pkg.go.dev/github.com/quantstratum/xynthex-go
 - **Web:** https://quantstratum.com
