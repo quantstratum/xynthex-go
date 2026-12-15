@@ -1,0 +1,453 @@
+// SPDX-License-Identifier: MIT
+
+package sbe
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"net"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/quantstratum/xynthex-go/types"
+)
+
+func TestSOFHAndMDLengthFraming(t *testing.T) {
+	payload := []byte{1, 2, 3, 4, 5}
+	sofh, err := EncodeSOFH(payload)
+	if err != nil {
+		t.Fatalf("EncodeSOFH: %v", err)
+	}
+	if len(sofh) != SOFHLength+len(payload) {
+		t.Fatalf("SOFH len = %d, want %d", len(sofh), SOFHLength+len(payload))
+	}
+	if got := binary.BigEndian.Uint32(sofh[0:4]); got != uint32(len(sofh)) {
+		t.Fatalf("SOFH msgLen = %d, want %d", got, len(sofh))
+	}
+	if got := binary.BigEndian.Uint16(sofh[4:6]); got != SOFHEncodingSBE1LE {
+		t.Fatalf("SOFH encoding = 0x%04X, want 0x%04X", got, SOFHEncodingSBE1LE)
+	}
+	decoded, err := ReadSOFH(bytes.NewReader(sofh))
+	if err != nil || !bytes.Equal(decoded, payload) {
+		t.Fatalf("ReadSOFH mismatch: err=%v got=%x", err, decoded)
+	}
+
+	mdFrame, err := EncodeMDFrame(payload)
+	if err != nil {
+		t.Fatalf("EncodeMDFrame: %v", err)
+	}
+	if got := binary.LittleEndian.Uint32(mdFrame[0:4]); got != uint32(len(payload)) {
+		t.Fatalf("MD prefix = %d, want %d", got, len(payload))
+	}
+	mdDecoded, err := ReadMDFrame(bytes.NewReader(mdFrame))
+	if err != nil || !bytes.Equal(mdDecoded, payload) {
+		t.Fatalf("ReadMDFrame mismatch: err=%v got=%x", err, mdDecoded)
+	}
+}
+
+func TestFIXPAllTemplatesRoundTripAndBlockLengths(t *testing.T) {
+	var sid [16]byte
+	for i := range sid {
+		sid[i] = byte(i + 1)
+	}
+
+	cases := []struct {
+		name     string
+		msg      interface{ Encode() ([]byte, error) }
+		wantTmpl uint16
+		wantBlk  uint16
+	}{
+		{"Negotiate", &FIXPNegotiate{SessionID: sid, Timestamp: 100, ClientFlow: FIXPFlowIdempotent, Credentials: []byte("abc")}, 1, 25},
+		{"NegotiationResponse", &FIXPNegotiationResponse{SessionID: sid, RequestTimestamp: 100, ServerFlow: FIXPFlowIdempotent, Credentials: []byte("xyz")}, 2, 25},
+		{"NegotiationReject", &FIXPNegotiationReject{SessionID: sid, RequestTimestamp: 100, Code: 4, Reason: "bad"}, 3, 25},
+		{"Establish", &FIXPEstablish{SessionID: sid, Timestamp: 200, KeepaliveInterval: 5000, NextSeqNo: 1, Credentials: []byte("cred")}, 5, 36},
+		{"EstablishmentAck", &FIXPEstablishmentAck{SessionID: sid, RequestTimestamp: 200, KeepaliveInterval: 5000, NextSeqNo: 1}, 6, 36},
+		{"EstablishmentReject", &FIXPEstablishmentReject{SessionID: sid, RequestTimestamp: 200, Code: 7, Reason: "limit"}, 7, 25},
+		{"Sequence", &FIXPSequence{NextSeqNo: 42}, 8, 8},
+		{"Context", &FIXPContext{SessionID: sid, NextSeqNo: 43}, 9, 24},
+		{"UnsequencedHeartbeat", &FIXPUnsequencedHeartbeat{}, 10, 0},
+		{"RetransmitRequest", &FIXPRetransmitRequest{SessionID: sid, Timestamp: 300, FromSeqNo: 5, Count: 10}, 11, 36},
+		{"Retransmission", &FIXPRetransmission{SessionID: sid, RequestTimestamp: 300, NextSeqNo: 5, Count: 10}, 12, 36},
+		{"RetransmitReject", &FIXPRetransmitReject{SessionID: sid, RequestTimestamp: 300, Code: 2, Reason: "gap"}, 13, 25},
+		{"Terminate", &FIXPTerminate{SessionID: sid, Code: 0, Reason: "bye"}, 14, 17},
+		{"FinishedSending", &FIXPFinishedSending{SessionID: sid, LastSeqNo: 99}, 15, 24},
+		{"FinishedReceiving", &FIXPFinishedReceiving{SessionID: sid}, 16, 16},
+		{"Applied", &FIXPApplied{FromSeqNo: 1, Count: 3}, 17, 12},
+		{"NotApplied", &FIXPNotApplied{FromSeqNo: 4, Count: 2}, 18, 12},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := tc.msg.Encode()
+			if err != nil {
+				t.Fatalf("Encode: %v", err)
+			}
+			hdr, err := DecodeHeader(raw)
+			if err != nil {
+				t.Fatalf("DecodeHeader: %v", err)
+			}
+			if hdr.SchemaID != SchemaIDFIXP || hdr.Version != SchemaVersionFIXP || hdr.TemplateID != tc.wantTmpl || hdr.BlockLength != tc.wantBlk {
+				t.Fatalf("header mismatch: got %+v, want schema=%d v=%d tmpl=%d blk=%d", hdr, SchemaIDFIXP, SchemaVersionFIXP, tc.wantTmpl, tc.wantBlk)
+			}
+			dec, err := DecodeFIXP(raw)
+			if err != nil {
+				t.Fatalf("DecodeFIXP: %v", err)
+			}
+			if !reflect.DeepEqual(dec, tc.msg) {
+				t.Fatalf("roundtrip mismatch:\ngot:  %#v\nwant: %#v", dec, tc.msg)
+			}
+		})
+	}
+}
+
+func TestSBEMDAllTemplatesRoundTripAndBlockLengths(t *testing.T) {
+	dec001, err := types.ParseDec128("0.001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec100, err := types.ParseDec128("100.25")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name     string
+		msg      interface{ Encode() ([]byte, error) }
+		wantTmpl uint16
+		wantBlk  uint16
+	}{
+		{"MdLogon", &MdLogon{Token: "tok-1"}, 1, 0},
+		{"MdLogonAck", &MdLogonAck{Feed: 1, ProtocolVersion: 3, HeartbeatMs: 5000, SnapshotPartLevels: 128, CashDecimals: 6, XYZQuantum: dec001}, 2, 37},
+		{"MdLogonReject", &MdLogonReject{Reason: types.ReasonNotAuthorized}, 3, 2},
+		{"Subscribe", &Subscribe{RequestID: 1, Scope: types.SubScopeInstruments, Instruments: []uint32{1, 2, 3}}, 4, 5},
+		{"Unsubscribe", &Unsubscribe{RequestID: 2, Scope: types.SubScopeAll, Instruments: []uint32{}}, 5, 5},
+		{"SubscribeAck", &SubscribeAck{RequestID: 1}, 6, 4},
+		{"SubscribeReject", &SubscribeReject{RequestID: 1, Reason: types.ReasonUnknownInstrument, Instrument: 999}, 7, 10},
+		{"InstrumentDefinition", &InstrumentDefinition{
+			FeedSeq: 10, ReleaseT: 20, DefSeq: 1, EventT: 19, Instrument: 7,
+			Symbol: "XYZ-USDC", Kind: types.InstrumentKindSpot, Underlying: "XYZ", Quote: "USDC", Settlement: "USDC",
+			ContractSize: dec100, Tick: dec001, Lot: dec001, MinQty: 1, MaxQty: 100000,
+			FeeSchedule: 0, Expiry: 0, ListingTime: 10, Strike: dec001, PutCall: types.PutCallNone, Status: types.InstrumentStatusActive,
+		}, 8, 199},
+		{"InstrumentStatus", &InstrumentStatus{FeedSeq: 11, ReleaseT: 21, DefSeq: 2, EventT: 20, Instrument: 7, Status: types.InstrumentStatusHalted}, 9, 37},
+		{"BookSnapshot", &BookSnapshot{FeedSeq: 12, ReleaseT: 22, Instrument: 7, InstSeq: 3, Part: 0, LastPart: true, Levels: []BookLevel{{Side: types.SideBuy, Price: types.Uint128FromUint64(10000), Qty: 50}}}, 10, 33},
+		{"BookDelta", &BookDelta{FeedSeq: 13, ReleaseT: 23, Instrument: 7, InstSeq: 4, Part: 0, LastPart: true, Levels: []BookLevel{{Side: types.SideSell, Price: types.Uint128FromUint64(10001), Qty: 25}}}, 11, 33},
+		{"Trade", &Trade{FeedSeq: 14, ReleaseT: 24, Instrument: 7, InstSeq: 5, EventT: 24, TradeID: 88, Price: types.Uint128FromUint64(10000), Qty: 10, TakerSide: types.SideBuy}, 12, 69},
+		{"Mark", &Mark{FeedSeq: 15, ReleaseT: 25, Instrument: 7, InstSeq: 6, EventT: 25, Value: dec100, HasOpenInterest: true, OpenInterest: 500}, 13, 62},
+		{"FundingRate", &FundingRate{FeedSeq: 16, ReleaseT: 26, Instrument: 8, InstSeq: 7, EventT: 26, Rate: dec001, Premium: dec001, Interest: dec001, Mark: dec100}, 14, 104},
+		{"IndexValue", &IndexValue{FeedSeq: 17, ReleaseT: 27, RefSeq: 1, EventT: 27, Value: dec100, Stale: false}, 15, 50},
+		{"OptionForward", &OptionForward{FeedSeq: 18, ReleaseT: 28, RefSeq: 2, EventT: 28, Expiry: 999999, Value: dec100}, 16, 57},
+		{"Fixing", &Fixing{FeedSeq: 19, ReleaseT: 29, RefSeq: 3, EventT: 29, Expiry: 999999, K: 12, Value: dec100}, 17, 65},
+		{"Settlement", &Settlement{FeedSeq: 20, ReleaseT: 30, RefSeq: 4, EventT: 30, Expiry: 999999, Price: dec100}, 18, 57},
+		{"RefSnapshot", &RefSnapshot{
+			FeedSeq: 21, ReleaseT: 31, RefSeq: 5, IndexEventT: 30, IndexValue: dec100, IndexStale: false, HasIndex: true,
+			Forwards: []RefForwardEntry{{Expiry: 999999, EventT: 30, Value: dec100}},
+			Fixings:  []RefFixingEntry{{Expiry: 999999, K: 1, Value: dec100}},
+		}, 19, 51},
+		{"ReleaseEnd", &ReleaseEnd{FeedSeq: 22, ReleaseT: 32}, 20, 16},
+		{"Heartbeat", &Heartbeat{FeedSeq: 23, ReleaseT: 33}, 21, 16},
+		{"RunStatus", &RunStatus{K: dec100, LagNs: 1000, LateCount: 2, Sealed: true}, 22, 34},
+		{"RunEnded", &RunEnded{FeedSeq: 24}, 23, 8},
+		{"DefinitionsEnd", &DefinitionsEnd{RequestID: 1, DefSeq: 5}, 24, 12},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := tc.msg.Encode()
+			if err != nil {
+				t.Fatalf("Encode: %v", err)
+			}
+			hdr, err := DecodeHeader(raw)
+			if err != nil {
+				t.Fatalf("DecodeHeader: %v", err)
+			}
+			if hdr.SchemaID != SchemaIDApp || hdr.Version != SchemaVersionApp || hdr.TemplateID != tc.wantTmpl || hdr.BlockLength != tc.wantBlk {
+				t.Fatalf("header mismatch: got %+v, want schema=%d v=%d tmpl=%d blk=%d", hdr, SchemaIDApp, SchemaVersionApp, tc.wantTmpl, tc.wantBlk)
+			}
+			dec, err := DecodeMD(raw)
+			if err != nil {
+				t.Fatalf("DecodeMD: %v", err)
+			}
+			if !reflect.DeepEqual(dec, tc.msg) {
+				t.Fatalf("roundtrip mismatch:\ngot:  %#v\nwant: %#v", dec, tc.msg)
+			}
+		})
+	}
+}
+
+func TestSBEOEAllTemplatesRoundTripAndBlockLengths(t *testing.T) {
+	dec001, err := types.ParseDec128("0.001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rpt := ReportHeader{AcctSeq: 1, Seq: 2, Index: 3, T: 4000, Session: 5, Replayed: true}
+	ord := OrderHeader{
+		ReportHeader: rpt,
+		OrderID:      100,
+		ClOrdID:      200,
+		Instrument:   1,
+		Side:         types.SideBuy,
+		CumQty:       5,
+		CumCash:      types.Int128FromInt64(-50000),
+		Leaves:       5,
+		Status:       1,
+	}
+
+	cases := []struct {
+		name     string
+		msg      interface{ Encode() ([]byte, error) }
+		wantTmpl uint16
+		wantBlk  uint16
+	}{
+		{"Credentials", &Credentials{Account: 7, Cod: types.CodOn, Secret: "api-key"}, 100, 5},
+		{"NewOrder", &NewOrder{ClOrdID: 1001, Instrument: 1, Side: types.SideBuy, Qty: 10, OrdType: types.OrdTypeLimit, Price: types.Uint128FromUint64(10000), Tif: types.TifGTC}, 101, 39},
+		{"CancelOrder", &CancelOrder{By: types.CancelByOrderID, OrderID: 100, ClOrdID: 0}, 102, 17},
+		{"ReplaceOrder", &ReplaceOrder{By: types.CancelByClOrdID, OrderID: 0, ClOrdID: 1001, Price: types.Uint128FromUint64(10050), Qty: 15}, 103, 41},
+		{"ReportReplayRequest", &ReportReplayRequest{From: 1}, 104, 8},
+		{"PlaceTrigger", &PlaceTrigger{ClOrdID: 2001, Instrument: 1, Side: types.SideSell, Qty: 5, Source: types.TriggerSourceMark, Op: types.TriggerOpAtOrBelow, Level: types.Uint128FromUint64(9900), OrdType: types.OrdTypeMarket, Price: types.Uint128{}, Tif: types.TifIOC, ReduceOnly: true, OCO: 0}, 105, 66},
+		{"CancelTrigger", &CancelTrigger{ClOrdID: 2001}, 106, 8},
+		{"SessionInfo", &SessionInfo{Session: 5, Account: 7, Cod: types.CodOn, CashDecimals: 6, XYZQuantum: dec001}, 110, 30},
+		{"OrderAccepted", &OrderAccepted{OrderHeader: ord, ReqRef: 1, ReqSession: 5, Limit: types.Uint128FromUint64(10000)}, 111, 115},
+		{"OrderRejected", &OrderRejected{OrderHeader: ord, ReqRef: 2, ReqSession: 5, Reason: types.ReasonInsufficientCollateral, SubCode: 3, Text: "margin"}, 112, 103},
+		{"Fill", &Fill{OrderHeader: ord, TradeID: 77, Liquidity: 1, Price: types.Uint128FromUint64(10000), Qty: 5, Fee: types.Int128FromInt64(250)}, 113, 136},
+		{"OrderDone", &OrderDone{OrderHeader: ord, Terminal: 1, CancelReason: 0}, 114, 89},
+		{"OrderReplaced", &OrderReplaced{OrderHeader: ord, ReqRef: 3, ReqSession: 5, Price: types.Uint128FromUint64(10050), Qty: 15}, 115, 123},
+		{"ReplaceRejected", &ReplaceRejected{OrderHeader: ord, ReqRef: 4, ReqSession: 5, Reason: types.ReasonPriceBand, SubCode: 0}, 116, 103},
+		{"CancelRejected", &CancelRejected{OrderHeader: ord, ReqRef: 5, ReqSession: 5, Reason: types.ReasonUnknownOrder}, 117, 101},
+		{"EdgeReject", &EdgeReject{RefTemplate: TemplateNewOrder, ReqRef: 6, ClOrdID: 1001, OrderID: 0, Reason: types.ReasonInvalidPrice, Text: "bad"}, 118, 28},
+		{"ReplayGap", &ReplayGap{Oldest: 10}, 119, 8},
+		{"ReplayComplete", &ReplayComplete{Through: 20, Latest: 25}, 120, 16},
+		{"SessionClosed", &SessionClosed{ReportHeader: rpt, CloseReason: 1, Cancelled: 4}, 121, 38},
+		{"AdlClose", &AdlClose{ReportHeader: rpt, Instrument: 2, Side: types.SideSell, Lots: 10, Position: -5, Cash: types.Int128FromInt64(12345), AtMark: true}, 122, 71},
+		{"LiquidationStatus", &LiquidationStatus{ReportHeader: rpt, State: 1, Outcome: 2}, 123, 35},
+		{"OrderRunEnded", &OrderRunEnded{FeedSeq: 999}, 124, 8},
+		{"TriggerAccepted", &TriggerAccepted{ReportHeader: rpt, ReqRef: 7, ReqSession: 5, TriggerID: 300, ClOrdID: 2001, Instrument: 1, Side: types.SideSell, Qty: 5, Source: types.TriggerSourceMark, Op: types.TriggerOpAtOrBelow, Level: types.Uint128FromUint64(9900), OrdType: types.OrdTypeLimit, Price: types.Uint128FromUint64(9850), Tif: types.TifGTC, ReduceOnly: true, OCO: 0}, 125, 119},
+		{"TriggerRejected", &TriggerRejected{ReportHeader: rpt, ReqRef: 8, ReqSession: 5, ClOrdID: 2001, Reason: 31}, 126, 54},
+		{"TriggerFired", &TriggerFired{ReportHeader: rpt, TriggerID: 300, ClOrdID: 2001, Qty: 5}, 127, 57},
+		{"TriggerCancelled", &TriggerCancelled{ReportHeader: rpt, ReqRef: 9, ReqSession: 5, TriggerID: 300, Reason: 1}, 128, 54},
+		{"TriggerDeferred", &TriggerDeferred{ReportHeader: rpt, TriggerID: 300}, 129, 41},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := tc.msg.Encode()
+			if err != nil {
+				t.Fatalf("Encode: %v", err)
+			}
+			hdr, err := DecodeHeader(raw)
+			if err != nil {
+				t.Fatalf("DecodeHeader: %v", err)
+			}
+			if hdr.SchemaID != SchemaIDApp || hdr.Version != SchemaVersionApp || hdr.TemplateID != tc.wantTmpl || hdr.BlockLength != tc.wantBlk {
+				t.Fatalf("header mismatch: got %+v, want schema=%d v=%d tmpl=%d blk=%d", hdr, SchemaIDApp, SchemaVersionApp, tc.wantTmpl, tc.wantBlk)
+			}
+			dec, err := DecodeOE(raw)
+			if err != nil {
+				t.Fatalf("DecodeOE: %v", err)
+			}
+			if !reflect.DeepEqual(dec, tc.msg) {
+				t.Fatalf("roundtrip mismatch:\ngot:  %#v\nwant: %#v", dec, tc.msg)
+			}
+		})
+	}
+}
+
+func TestMdClientAndOeClientLoopback(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. SBE-MD loopback test
+	mdClientConn, mdServerConn := net.Pipe()
+	defer func() {
+		_ = mdClientConn.Close()
+		_ = mdServerConn.Close()
+	}()
+	mdErrCh := make(chan error, 1)
+	go func() {
+		defer close(mdErrCh)
+		p, err := ReadMDFrame(mdServerConn)
+		if err != nil {
+			mdErrCh <- err
+			return
+		}
+		m, err := DecodeMD(p)
+		if err != nil {
+			mdErrCh <- err
+			return
+		}
+		logon, ok := m.(*MdLogon)
+		if !ok || logon.Token != "md-tok" {
+			mdErrCh <- errors.New("bad md logon")
+			return
+		}
+		ack, _ := (&MdLogonAck{Feed: 1, ProtocolVersion: 3, HeartbeatMs: 5000, CashDecimals: 6}).Encode()
+		f, _ := EncodeMDFrame(ack)
+		if _, err := mdServerConn.Write(f); err != nil {
+			mdErrCh <- err
+			return
+		}
+
+		// Read Subscribe
+		p, err = ReadMDFrame(mdServerConn)
+		if err != nil {
+			mdErrCh <- err
+			return
+		}
+		subMsg, err := DecodeMD(p)
+		if err != nil {
+			mdErrCh <- err
+			return
+		}
+		if sub, ok := subMsg.(*Subscribe); !ok || sub.RequestID != 1 {
+			mdErrCh <- errors.New("bad subscribe")
+			return
+		}
+		subAck, _ := (&SubscribeAck{RequestID: 1}).Encode()
+		f, _ = EncodeMDFrame(subAck)
+		_, err = mdServerConn.Write(f)
+		mdErrCh <- err
+	}()
+
+	mdClient, mdAck, err := NewMdClientFromConn(ctx, mdClientConn, "md-tok")
+	if err != nil || mdAck.CashDecimals != 6 {
+		t.Fatalf("NewMdClientFromConn failed: ack=%+v err=%v", mdAck, err)
+	}
+	if err := mdClient.Subscribe(ctx, Subscribe{RequestID: 1, Scope: types.SubScopeAll}); err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	msg, err := mdClient.ReadMessage(ctx)
+	if err != nil {
+		t.Fatalf("ReadMessage: %v", err)
+	}
+	if _, ok := msg.(*SubscribeAck); !ok {
+		t.Fatalf("expected *SubscribeAck, got %T", msg)
+	}
+	if err := <-mdErrCh; err != nil {
+		t.Fatalf("md server error: %v", err)
+	}
+
+	// 2. SBE-OE loopback test (FIXP Negotiate -> Establish -> SessionInfo -> NewOrder -> OrderAccepted)
+	oeClientConn, oeServerConn := net.Pipe()
+	defer func() {
+		_ = oeClientConn.Close()
+		_ = oeServerConn.Close()
+	}()
+	oeErrCh := make(chan error, 1)
+	go func() {
+		defer close(oeErrCh)
+		// Negotiate
+		p, err := ReadSOFH(oeServerConn)
+		if err != nil {
+			oeErrCh <- err
+			return
+		}
+		negMsg, err := DecodeFIXP(p)
+		if err != nil {
+			oeErrCh <- err
+			return
+		}
+		neg, ok := negMsg.(*FIXPNegotiate)
+		if !ok {
+			oeErrCh <- errors.New("expected negotiate")
+			return
+		}
+		resp, _ := (&FIXPNegotiationResponse{SessionID: neg.SessionID, RequestTimestamp: neg.Timestamp, ServerFlow: FIXPFlowIdempotent}).Encode()
+		f, _ := EncodeSOFH(resp)
+		if _, err := oeServerConn.Write(f); err != nil {
+			oeErrCh <- err
+			return
+		}
+		// Establish
+		p, err = ReadSOFH(oeServerConn)
+		if err != nil {
+			oeErrCh <- err
+			return
+		}
+		estMsg, err := DecodeFIXP(p)
+		if err != nil {
+			oeErrCh <- err
+			return
+		}
+		est, ok := estMsg.(*FIXPEstablish)
+		if !ok {
+			oeErrCh <- errors.New("expected establish")
+			return
+		}
+		ack, _ := (&FIXPEstablishmentAck{SessionID: est.SessionID, RequestTimestamp: est.Timestamp, KeepaliveInterval: est.KeepaliveInterval, NextSeqNo: 1}).Encode()
+		f, _ = EncodeSOFH(ack)
+		if _, err := oeServerConn.Write(f); err != nil {
+			oeErrCh <- err
+			return
+		}
+		// Send SessionInfo
+		si, _ := (&SessionInfo{Session: 11, Account: 7, Cod: types.CodOn, CashDecimals: 6}).Encode()
+		f, _ = EncodeSOFH(si)
+		if _, err := oeServerConn.Write(f); err != nil {
+			oeErrCh <- err
+			return
+		}
+		// Read NewOrder
+		p, err = ReadSOFH(oeServerConn)
+		if err != nil {
+			oeErrCh <- err
+			return
+		}
+		ordMsg, err := DecodeOE(p)
+		if err != nil {
+			oeErrCh <- err
+			return
+		}
+		if ord, ok := ordMsg.(*NewOrder); !ok || ord.ClOrdID != 5001 {
+			oeErrCh <- errors.New("unexpected new order")
+			return
+		}
+		acc, _ := (&OrderAccepted{
+			OrderHeader: OrderHeader{OrderID: 900, ClOrdID: 5001, Instrument: 1, Side: types.SideBuy, Leaves: 10},
+			Limit:       types.Uint128FromUint64(10000),
+		}).Encode()
+		f, _ = EncodeSOFH(acc)
+		_, err = oeServerConn.Write(f)
+		oeErrCh <- err
+	}()
+
+	oeClient, estAck, err := NewOeClientFromConn(ctx, oeClientConn, OeDialOptions{
+		Account: 7,
+		Token:   "oe-tok",
+		Cod:     types.CodOn,
+	})
+	if err != nil || estAck.NextSeqNo != 1 {
+		t.Fatalf("NewOeClientFromConn failed: ack=%+v err=%v", estAck, err)
+	}
+	fr, err := oeClient.ReadFrame(ctx)
+	if err != nil || fr.App == nil {
+		t.Fatalf("ReadFrame SessionInfo: %+v err=%v", fr, err)
+	}
+	if oeClient.SessionInfo() == nil || oeClient.SessionInfo().Session != 11 {
+		t.Fatalf("expected cached SessionInfo(11), got %+v", oeClient.SessionInfo())
+	}
+	if err := oeClient.NewOrder(ctx, NewOrder{
+		ClOrdID:    5001,
+		Instrument: 1,
+		Side:       types.SideBuy,
+		Qty:        10,
+		OrdType:    types.OrdTypeLimit,
+		Price:      types.Uint128FromUint64(10000),
+		Tif:        types.TifGTC,
+	}); err != nil {
+		t.Fatalf("NewOrder: %v", err)
+	}
+	fr, err = oeClient.ReadFrame(ctx)
+	if err != nil || fr.App == nil {
+		t.Fatalf("ReadFrame OrderAccepted: %+v err=%v", fr, err)
+	}
+	acc, ok := fr.App.(*OrderAccepted)
+	if !ok || acc.OrderID != 900 {
+		t.Fatalf("expected *OrderAccepted(900), got %#v", fr.App)
+	}
+	if err := <-oeErrCh; err != nil {
+		t.Fatalf("oe server error: %v", err)
+	}
+}

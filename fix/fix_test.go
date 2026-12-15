@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: MIT
+
+package fix
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/quantstratum/xynthex-go/types"
+)
+
+func TestFIXEncodeDecodeAndChecksum(t *testing.T) {
+	ts := time.Date(2026, 12, 15, 10, 20, 30, 123000000, time.UTC)
+	frame, err := Encode(MsgLogon, 1, "ACC42", "XYNTHEX", ts, []Field{
+		{Tag: TagEncryptMethod, Value: "0"},
+		{Tag: TagHeartBtInt, Value: "30"},
+		{Tag: TagResetSeqNumFlag, Value: "Y"},
+		{Tag: TagUsername, Value: "42"},
+		{Tag: TagPassword, Value: "secret-token"},
+		{Tag: TagCancelOnDisconnect, Value: "Y"},
+	})
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+
+	raw, err := Decode(frame)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if raw.MsgType() != MsgLogon {
+		t.Fatalf("MsgType = %q, want A", raw.MsgType())
+	}
+	if raw.GetString(TagSenderCompID) != "ACC42" || raw.GetString(TagTargetCompID) != "XYNTHEX" {
+		t.Fatalf("unexpected comp ids: %q -> %q", raw.GetString(TagSenderCompID), raw.GetString(TagTargetCompID))
+	}
+	if raw.GetString(TagSendingTime) != "20261215-10:20:30.123" {
+		t.Fatalf("unexpected SendingTime: %q", raw.GetString(TagSendingTime))
+	}
+
+	// Corrupt checksum byte and verify rejection.
+	bad := append([]byte(nil), frame...)
+	bad[len(bad)-2] = '9'
+	if bad[len(bad)-2] == frame[len(frame)-2] {
+		bad[len(bad)-2] = '0'
+	}
+	if _, err := Decode(bad); !errors.Is(err, ErrBadChecksum) {
+		t.Fatalf("expected ErrBadChecksum, got %v", err)
+	}
+}
+
+func TestFIXClientLoopback(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	defer func() {
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+	}()
+
+	errCh := make(chan error, 1)
+	go func() {
+		defer close(errCh)
+		sr := bufio.NewReader(serverConn)
+
+		// 1. Read Logon
+		f, err := ReadFrame(sr)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		raw, err := Decode(f)
+		if err != nil || raw.MsgType() != MsgLogon || raw.GetString(TagUsername) != "7" || raw.GetString(TagPassword) != "tok" {
+			errCh <- errors.New("unexpected logon")
+			return
+		}
+		reply, err := Encode(MsgLogon, 1, "XYNTHEX", "ACC7", time.Now().UTC(), []Field{
+			{Tag: TagEncryptMethod, Value: "0"},
+			{Tag: TagHeartBtInt, Value: "30"},
+			{Tag: TagResetSeqNumFlag, Value: "Y"},
+			{Tag: TagCashDecimals, Value: "6"},
+			{Tag: TagXYZQuantum, Value: "0.001"},
+		})
+		if err != nil {
+			errCh <- err
+			return
+		}
+		if _, err := serverConn.Write(reply); err != nil {
+			errCh <- err
+			return
+		}
+
+		// 2. Read NewOrderSingle
+		f, err = ReadFrame(sr)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		raw, err = Decode(f)
+		if err != nil || raw.MsgType() != MsgNewOrderSingle || raw.GetString(TagClOrdID) != "1001" {
+			errCh <- errors.New("unexpected new order single")
+			return
+		}
+		er, err := Encode(MsgExecutionReport, 2, "XYNTHEX", "ACC7", time.Now().UTC(), []Field{
+			{Tag: TagOrderID, Value: "500"},
+			{Tag: TagClOrdID, Value: "1001"},
+			{Tag: TagExecID, Value: "1"},
+			{Tag: TagExecType, Value: "0"},
+			{Tag: TagOrdStatus, Value: "0"},
+			{Tag: TagSymbol, Value: "XYZ-USDC"},
+			{Tag: TagSide, Value: "1"},
+			{Tag: TagOrderQty, Value: "10"},
+			{Tag: TagPrice, Value: "100.00"},
+			{Tag: TagLeavesQty, Value: "10"},
+			{Tag: TagCumQty, Value: "0"},
+		})
+		if err != nil {
+			errCh <- err
+			return
+		}
+		_, err = serverConn.Write(er)
+		errCh <- err
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	client := NewClientFromConn(clientConn, DialOptions{AccountID: 7})
+	cod := true
+	logon, err := client.Logon(ctx, LogonRequest{
+		AccountID:          7,
+		Token:              "tok",
+		HeartBtInt:         30,
+		CancelOnDisconnect: &cod,
+	})
+	if err != nil {
+		t.Fatalf("Logon: %v", err)
+	}
+	if logon.CashDecimals != 6 || logon.XYZQuantum != "0.001" {
+		t.Fatalf("unexpected logon ack: %+v", logon)
+	}
+
+	secID := uint32(1)
+	if _, err := client.NewOrderSingle(ctx, NewOrderSingleRequest{
+		ClOrdID:     1001,
+		Symbol:      "XYZ-USDC",
+		SecurityID:  &secID,
+		Side:        types.SideBuy,
+		OrderQty:    10,
+		OrdType:     "2",
+		Price:       "100.00",
+		TimeInForce: types.TifGTC.FIXString(),
+	}); err != nil {
+		t.Fatalf("NewOrderSingle: %v", err)
+	}
+
+	msg, err := client.ReadMessage(ctx)
+	if err != nil {
+		t.Fatalf("ReadMessage: %v", err)
+	}
+	er, ok := msg.(*ExecutionReportMessage)
+	if !ok || er.OrderID != "500" || er.Price != "100.00" {
+		t.Fatalf("unexpected execution report: %#v", msg)
+	}
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("server goroutine error: %v", err)
+	}
+}

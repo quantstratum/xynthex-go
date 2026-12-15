@@ -1,0 +1,472 @@
+// SPDX-License-Identifier: MIT
+
+package sbe
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"fmt"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/quantstratum/xynthex-go/types"
+)
+
+// MdDialOptions configures an SBE Market Data TLS connection (:9880).
+type MdDialOptions struct {
+	Endpoint  string
+	Token     string
+	TLSConfig *tls.Config
+	Timeout   time.Duration
+}
+
+// MdClient is a connected SBE Market Data client.
+type MdClient struct {
+	conn    net.Conn
+	writeMu sync.Mutex
+	readMu  sync.Mutex
+	ack     *MdLogonAck
+}
+
+// DialMD connects over TLS to the Xynthex SBE Market Data gateway and performs MdLogon.
+func DialMD(ctx context.Context, opts MdDialOptions) (*MdClient, *MdLogonAck, error) {
+	endpoint := opts.Endpoint
+	if endpoint == "" {
+		endpoint = types.DefaultSBEMDEndp
+	}
+	conn, err := dialTLS(ctx, endpoint, opts.TLSConfig, opts.Timeout)
+	if err != nil {
+		return nil, nil, fmt.Errorf("sbe-md dial %s: %w", endpoint, err)
+	}
+	c, ack, err := NewMdClientFromConn(ctx, conn, opts.Token)
+	if err != nil {
+		_ = conn.Close()
+		return nil, nil, err
+	}
+	return c, ack, nil
+}
+
+// NewMdClientFromConn performs MdLogon over an existing net.Conn.
+func NewMdClientFromConn(ctx context.Context, conn net.Conn, token string) (*MdClient, *MdLogonAck, error) {
+	c := &MdClient{conn: conn}
+	logon := &MdLogon{Token: token}
+	payload, err := logon.Encode()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := c.writePayload(ctx, payload); err != nil {
+		return nil, nil, err
+	}
+	msg, err := c.ReadMessage(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("sbe-md await logon ack: %w", err)
+	}
+	switch m := msg.(type) {
+	case *MdLogonAck:
+		c.ack = m
+		return c, m, nil
+	case *MdLogonReject:
+		return nil, nil, fmt.Errorf("sbe-md logon rejected: %s (%d)", m.Reason.String(), uint16(m.Reason))
+	default:
+		return nil, nil, fmt.Errorf("sbe-md expected MdLogonAck, got template %d", msg.MDTemplateID())
+	}
+}
+
+// LogonAck returns the MdLogonAck received at connection time.
+func (c *MdClient) LogonAck() *MdLogonAck {
+	return c.ack
+}
+
+func (c *MdClient) writePayload(ctx context.Context, payload []byte) error {
+	frame, err := EncodeMDFrame(payload)
+	if err != nil {
+		return err
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if err := applyWriteDeadline(c.conn, ctx); err != nil {
+		return err
+	}
+	if _, err := c.conn.Write(frame); err != nil {
+		return fmt.Errorf("sbe-md write: %w", err)
+	}
+	return nil
+}
+
+// Subscribe sends a Subscribe (4) frame.
+func (c *MdClient) Subscribe(ctx context.Context, req Subscribe) error {
+	payload, err := req.Encode()
+	if err != nil {
+		return err
+	}
+	return c.writePayload(ctx, payload)
+}
+
+// Unsubscribe sends an Unsubscribe (5) frame.
+func (c *MdClient) Unsubscribe(ctx context.Context, req Unsubscribe) error {
+	payload, err := req.Encode()
+	if err != nil {
+		return err
+	}
+	return c.writePayload(ctx, payload)
+}
+
+// ReadMessage reads and decodes the next SBE Market Data message.
+func (c *MdClient) ReadMessage(ctx context.Context) (MDMessage, error) {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+	if err := applyReadDeadline(c.conn, ctx); err != nil {
+		return nil, err
+	}
+	payload, err := ReadMDFrame(c.conn)
+	if err != nil {
+		return nil, fmt.Errorf("sbe-md read: %w", err)
+	}
+	return DecodeMD(payload)
+}
+
+// Close closes the underlying connection.
+func (c *MdClient) Close() error {
+	if c == nil || c.conn == nil {
+		return nil
+	}
+	return c.conn.Close()
+}
+
+// OeDialOptions configures an SBE Order Entry (FIXP over SOFH over TLS) connection (:9879).
+type OeDialOptions struct {
+	Endpoint          string
+	Account           uint32
+	Token             string
+	Cod               types.CodMode
+	ClientFlow        uint8  // defaults to FIXPFlowIdempotent (1)
+	KeepaliveInterval uint32 // milliseconds; defaults to 5000
+	SessionID         [16]byte
+	TLSConfig         *tls.Config
+	Timeout           time.Duration
+}
+
+// OEFrame is returned by OeClient.ReadFrame and holds either a FIXP session
+// message (schema 2748) or an application SBE-OE message (schema 22617).
+type OEFrame struct {
+	FIXP FIXPMessage
+	App  OEMessage
+}
+
+// OeClient is a connected SBE Order Entry client over FIXP + SOFH + TLS.
+type OeClient struct {
+	conn        net.Conn
+	sessionID   [16]byte
+	sessionInfo *SessionInfo
+	writeMu     sync.Mutex
+	readMu      sync.Mutex
+}
+
+// DialOE connects over TLS to the Xynthex SBE Order Entry gateway and completes
+// the FIXP Negotiate + Establish handshake (reading SessionInfo when sent).
+func DialOE(ctx context.Context, opts OeDialOptions) (*OeClient, *FIXPEstablishmentAck, error) {
+	endpoint := opts.Endpoint
+	if endpoint == "" {
+		endpoint = types.DefaultSBEOEEndp
+	}
+	conn, err := dialTLS(ctx, endpoint, opts.TLSConfig, opts.Timeout)
+	if err != nil {
+		return nil, nil, fmt.Errorf("sbe-oe dial %s: %w", endpoint, err)
+	}
+	c, ack, err := NewOeClientFromConn(ctx, conn, opts)
+	if err != nil {
+		_ = conn.Close()
+		return nil, nil, err
+	}
+	return c, ack, nil
+}
+
+// NewOeClientFromConn performs FIXP Negotiate and Establish over an existing net.Conn.
+func NewOeClientFromConn(ctx context.Context, conn net.Conn, opts OeDialOptions) (*OeClient, *FIXPEstablishmentAck, error) {
+	sid := opts.SessionID
+	if isZeroSessionID(sid) {
+		if _, err := rand.Read(sid[:]); err != nil {
+			return nil, nil, fmt.Errorf("generate fixp session id: %w", err)
+		}
+	}
+	flow := opts.ClientFlow
+	if flow == 0 {
+		flow = FIXPFlowIdempotent
+	}
+	keepalive := opts.KeepaliveInterval
+	if keepalive == 0 {
+		keepalive = 5000
+	}
+
+	credsBytes, err := (&Credentials{
+		Account: opts.Account,
+		Cod:     opts.Cod,
+		Secret:  opts.Token,
+	}).Encode()
+	if err != nil {
+		return nil, nil, fmt.Errorf("encode sbe credentials: %w", err)
+	}
+
+	c := &OeClient{
+		conn:      conn,
+		sessionID: sid,
+	}
+
+	// 1. FIXP Negotiate
+	negPayload, err := (&FIXPNegotiate{
+		SessionID:   sid,
+		Timestamp:   uint64(time.Now().UnixNano()),
+		ClientFlow:  flow,
+		Credentials: credsBytes,
+	}).Encode()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := c.writePayload(ctx, negPayload); err != nil {
+		return nil, nil, err
+	}
+	frame, err := c.ReadFrame(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("sbe-oe await negotiation response: %w", err)
+	}
+	if frame.FIXP == nil {
+		return nil, nil, fmt.Errorf("sbe-oe expected FIXP NegotiationResponse, got app message")
+	}
+	switch m := frame.FIXP.(type) {
+	case *FIXPNegotiationResponse:
+	case *FIXPNegotiationReject:
+		return nil, nil, fmt.Errorf("sbe-oe negotiate rejected (code %d): %s", m.Code, m.Reason)
+	default:
+		return nil, nil, fmt.Errorf("sbe-oe expected NegotiationResponse, got fixp template %d", frame.FIXP.FIXPTemplateID())
+	}
+
+	// 2. FIXP Establish
+	estPayload, err := (&FIXPEstablish{
+		SessionID:         sid,
+		Timestamp:         uint64(time.Now().UnixNano()),
+		KeepaliveInterval: keepalive,
+		NextSeqNo:         1,
+		Credentials:       credsBytes,
+	}).Encode()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := c.writePayload(ctx, estPayload); err != nil {
+		return nil, nil, err
+	}
+	frame, err = c.ReadFrame(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("sbe-oe await establishment ack: %w", err)
+	}
+	if frame.FIXP == nil {
+		return nil, nil, fmt.Errorf("sbe-oe expected FIXP EstablishmentAck, got app message")
+	}
+	switch m := frame.FIXP.(type) {
+	case *FIXPEstablishmentAck:
+		return c, m, nil
+	case *FIXPEstablishmentReject:
+		return nil, nil, fmt.Errorf("sbe-oe establish rejected (code %d): %s", m.Code, m.Reason)
+	default:
+		return nil, nil, fmt.Errorf("sbe-oe expected EstablishmentAck, got fixp template %d", frame.FIXP.FIXPTemplateID())
+	}
+}
+
+// SessionID returns the 16-byte FIXP session identifier.
+func (c *OeClient) SessionID() [16]byte {
+	return c.sessionID
+}
+
+// SessionInfo returns the cached SessionInfo (110) if observed via ReadFrame.
+func (c *OeClient) SessionInfo() *SessionInfo {
+	return c.sessionInfo
+}
+
+func (c *OeClient) writePayload(ctx context.Context, payload []byte) error {
+	frame, err := EncodeSOFH(payload)
+	if err != nil {
+		return err
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if err := applyWriteDeadline(c.conn, ctx); err != nil {
+		return err
+	}
+	if _, err := c.conn.Write(frame); err != nil {
+		return fmt.Errorf("sbe-oe write: %w", err)
+	}
+	return nil
+}
+
+// NewOrder sends NewOrder (101).
+func (c *OeClient) NewOrder(ctx context.Context, req NewOrder) error {
+	payload, err := req.Encode()
+	if err != nil {
+		return err
+	}
+	return c.writePayload(ctx, payload)
+}
+
+// CancelOrder sends CancelOrder (102).
+func (c *OeClient) CancelOrder(ctx context.Context, req CancelOrder) error {
+	payload, err := req.Encode()
+	if err != nil {
+		return err
+	}
+	return c.writePayload(ctx, payload)
+}
+
+// ReplaceOrder sends ReplaceOrder (103).
+func (c *OeClient) ReplaceOrder(ctx context.Context, req ReplaceOrder) error {
+	payload, err := req.Encode()
+	if err != nil {
+		return err
+	}
+	return c.writePayload(ctx, payload)
+}
+
+// ReportReplayRequest sends ReportReplayRequest (104).
+func (c *OeClient) ReportReplayRequest(ctx context.Context, from uint64) error {
+	payload, err := (&ReportReplayRequest{From: from}).Encode()
+	if err != nil {
+		return err
+	}
+	return c.writePayload(ctx, payload)
+}
+
+// PlaceTrigger sends PlaceTrigger (105).
+func (c *OeClient) PlaceTrigger(ctx context.Context, req PlaceTrigger) error {
+	payload, err := req.Encode()
+	if err != nil {
+		return err
+	}
+	return c.writePayload(ctx, payload)
+}
+
+// CancelTrigger sends CancelTrigger (106).
+func (c *OeClient) CancelTrigger(ctx context.Context, clOrdID uint64) error {
+	payload, err := (&CancelTrigger{ClOrdID: clOrdID}).Encode()
+	if err != nil {
+		return err
+	}
+	return c.writePayload(ctx, payload)
+}
+
+// SendHeartbeat sends FIXP UnsequencedHeartbeat (10).
+func (c *OeClient) SendHeartbeat(ctx context.Context) error {
+	payload, err := (&FIXPUnsequencedHeartbeat{}).Encode()
+	if err != nil {
+		return err
+	}
+	return c.writePayload(ctx, payload)
+}
+
+// SendSequence sends FIXP Sequence (8) with the next sequence number.
+func (c *OeClient) SendSequence(ctx context.Context, nextSeqNo uint64) error {
+	payload, err := (&FIXPSequence{NextSeqNo: nextSeqNo}).Encode()
+	if err != nil {
+		return err
+	}
+	return c.writePayload(ctx, payload)
+}
+
+// Terminate sends FIXP Terminate (14).
+func (c *OeClient) Terminate(ctx context.Context, code uint8, reason string) error {
+	payload, err := (&FIXPTerminate{
+		SessionID: c.sessionID,
+		Code:      code,
+		Reason:    reason,
+	}).Encode()
+	if err != nil {
+		return err
+	}
+	return c.writePayload(ctx, payload)
+}
+
+// ReadFrame reads the next SOFH frame and decodes it as either FIXP (schema 2748)
+// or SBE-OE application message (schema 22617).
+func (c *OeClient) ReadFrame(ctx context.Context) (*OEFrame, error) {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+	if err := applyReadDeadline(c.conn, ctx); err != nil {
+		return nil, err
+	}
+	payload, err := ReadSOFH(c.conn)
+	if err != nil {
+		return nil, fmt.Errorf("sbe-oe read: %w", err)
+	}
+	hdr, err := DecodeHeader(payload)
+	if err != nil {
+		return nil, err
+	}
+	switch hdr.SchemaID {
+	case SchemaIDFIXP:
+		msg, err := DecodeFIXP(payload)
+		if err != nil {
+			return nil, err
+		}
+		return &OEFrame{FIXP: msg}, nil
+	case SchemaIDApp:
+		msg, err := DecodeOE(payload)
+		if err != nil {
+			return nil, err
+		}
+		if si, ok := msg.(*SessionInfo); ok {
+			c.sessionInfo = si
+		}
+		return &OEFrame{App: msg}, nil
+	default:
+		return nil, fmt.Errorf("%w: schema %d", ErrUnexpectedHdr, hdr.SchemaID)
+	}
+}
+
+// Close closes the underlying connection.
+func (c *OeClient) Close() error {
+	if c == nil || c.conn == nil {
+		return nil
+	}
+	return c.conn.Close()
+}
+
+func dialTLS(ctx context.Context, endpoint string, tlsCfg *tls.Config, timeout time.Duration) (net.Conn, error) {
+	host, _, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("invalid endpoint %q: %w", endpoint, err)
+	}
+	cfg := tlsCfg
+	if cfg == nil {
+		cfg = &tls.Config{
+			ServerName: host,
+			MinVersion: tls.VersionTLS12,
+		}
+	}
+	dialer := &tls.Dialer{
+		NetDialer: &net.Dialer{Timeout: timeout},
+		Config:    cfg,
+	}
+	return dialer.DialContext(ctx, "tcp", endpoint)
+}
+
+func applyWriteDeadline(conn net.Conn, ctx context.Context) error {
+	if dl, ok := ctx.Deadline(); ok {
+		return conn.SetWriteDeadline(dl)
+	}
+	return conn.SetWriteDeadline(time.Time{})
+}
+
+func applyReadDeadline(conn net.Conn, ctx context.Context) error {
+	if dl, ok := ctx.Deadline(); ok {
+		return conn.SetReadDeadline(dl)
+	}
+	return conn.SetReadDeadline(time.Time{})
+}
+
+func isZeroSessionID(sid [16]byte) bool {
+	for _, b := range sid {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
+}

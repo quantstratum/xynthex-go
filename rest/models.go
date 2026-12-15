@@ -1,0 +1,364 @@
+// SPDX-License-Identifier: MIT
+
+package rest
+
+import (
+	"encoding/json"
+
+	"github.com/quantstratum/xynthex-go/types"
+)
+
+// AuthConfig is returned by GET /auth/config.
+type AuthConfig struct {
+	APIOrigin     string `json:"apiOrigin"`
+	FIXEndpoint   string `json:"fixEndpoint"`
+	GoogleEnabled bool   `json:"googleEnabled"`
+	GuestEnabled  bool   `json:"guestEnabled"`
+	SBEMDEndpoint string `json:"sbeMdEndpoint"`
+	SBEOEEndpoint string `json:"sbeOeEndpoint"`
+}
+
+// StatusAnswer is returned by GET /api/v1/status.
+type StatusAnswer struct {
+	RunID              string          `json:"runId"`
+	Phase              string          `json:"phase"`
+	Sealed             bool            `json:"sealed"`
+	K                  string          `json:"k,omitempty"`
+	T                  *types.U64      `json:"t,omitempty"`
+	StartT             *types.U64      `json:"startT,omitempty"`
+	EndT               *types.U64      `json:"endT,omitempty"`
+	StartWall          *types.U64      `json:"startWall,omitempty"`
+	EndWall            *types.U64      `json:"endWall,omitempty"`
+	Previous           json.RawMessage `json:"previous,omitempty"`
+	VerifyMismatch     *bool           `json:"verifyMismatch,omitempty"`
+	VerifyUnverifiable *bool           `json:"verifyUnverifiable,omitempty"`
+	WaitingFor         string          `json:"waitingFor,omitempty"`
+	WaitingOn          string          `json:"waitingOn,omitempty"`
+	History            json.RawMessage `json:"history,omitempty"`
+}
+
+// RunAnswer is returned by GET /api/v1/run.
+type RunAnswer struct {
+	RunID              string          `json:"runId"`
+	Phase              string          `json:"phase"`
+	Sealed             bool            `json:"sealed"`
+	K                  string          `json:"k,omitempty"`
+	T                  *types.U64      `json:"t,omitempty"`
+	StartT             *types.U64      `json:"startT,omitempty"`
+	EndT               *types.U64      `json:"endT,omitempty"`
+	StartWall          *types.U64      `json:"startWall,omitempty"`
+	EndWall            *types.U64      `json:"endWall,omitempty"`
+	Previous           json.RawMessage `json:"previous,omitempty"`
+	VerifyMismatch     *bool           `json:"verifyMismatch,omitempty"`
+	VerifyUnverifiable *bool           `json:"verifyUnverifiable,omitempty"`
+	WaitingFor         string          `json:"waitingFor,omitempty"`
+	WaitingOn          string          `json:"waitingOn,omitempty"`
+	CashDecimals       uint32          `json:"cashDecimals"`
+	XYZQuantum         string          `json:"xyzQuantum"`
+	Economics          json.RawMessage `json:"economics,omitempty"`
+	LagNs              types.U64       `json:"lagNs"`
+	LateCount          types.U64       `json:"lateCount"`
+	FeedSeq            types.U64       `json:"feedSeq"`
+	ReleaseT           types.U64       `json:"releaseT"`
+}
+
+// InstrumentDefinition describes a listed instrument.
+type InstrumentDefinition struct {
+	Type             string     `json:"type"`
+	FeedSeq          types.U64  `json:"feedSeq"`
+	ReleaseT         types.U64  `json:"releaseT"`
+	DefSeq           types.U64  `json:"defSeq"`
+	EventT           types.U64  `json:"eventT"`
+	Instrument       uint32     `json:"instrument"`
+	Symbol           string     `json:"symbol"`
+	Kind             string     `json:"kind"`
+	Underlying       string     `json:"underlying"`
+	Quote            string     `json:"quote"`
+	Settlement       string     `json:"settlement"`
+	ContractSize     string     `json:"contractSize"`
+	Tick             string     `json:"tick"`
+	Lot              string     `json:"lot"`
+	MinQty           types.U64  `json:"minQty"`
+	MaxQty           types.U64  `json:"maxQty"`
+	FeeSchedule      uint32     `json:"feeSchedule"`
+	Expiry           types.U64  `json:"expiry"`
+	ListingTime      types.U64  `json:"listingTime"`
+	SettlementWindow *types.U64 `json:"settlementWindow,omitempty"`
+	Strike           string     `json:"strike"`
+	PutCall          string     `json:"putCall"`
+	Status           string     `json:"status"`
+}
+
+// PastInstrument represents a previously expired or delisted instrument.
+type PastInstrument struct {
+	Instrument uint32    `json:"instrument"`
+	Symbol     string    `json:"symbol"`
+	Kind       string    `json:"kind"`
+	Expiry     types.U64 `json:"expiry,omitempty"`
+	Strike     string    `json:"strike,omitempty"`
+	PutCall    string    `json:"putCall,omitempty"`
+	Status     string    `json:"status,omitempty"`
+}
+
+// InstrumentsAnswer is returned by GET /api/v1/instruments.
+type InstrumentsAnswer struct {
+	DefSeq      types.U64              `json:"defSeq"`
+	Instruments []InstrumentDefinition `json:"instruments"`
+	Past        []PastInstrument       `json:"past,omitempty"`
+	FeedSeq     types.U64              `json:"feedSeq"`
+	ReleaseT    types.U64              `json:"releaseT"`
+}
+
+// InstrumentAnswer is returned by GET /api/v1/instruments/{id}.
+type InstrumentAnswer struct {
+	Instrument InstrumentDefinition `json:"instrument"`
+	FeedSeq    types.U64            `json:"feedSeq"`
+	ReleaseT   types.U64            `json:"releaseT"`
+}
+
+// OptionForwardEntry is a forward price point inside RefSnapshot.
+type OptionForwardEntry struct {
+	Expiry types.U64 `json:"expiry"`
+	EventT types.U64 `json:"eventT"`
+	Value  string    `json:"value"`
+}
+
+// FixingEntry is a fixing price point inside RefSnapshot.
+type FixingEntry struct {
+	Expiry types.U64 `json:"expiry"`
+	K      types.U64 `json:"k"`
+	Value  string    `json:"value"`
+}
+
+// RefSnapshot holds the index, option forwards, and fixings snapshot.
+type RefSnapshot struct {
+	Type     string               `json:"type,omitempty"`
+	FeedSeq  types.U64            `json:"feedSeq,omitempty"`
+	ReleaseT types.U64            `json:"releaseT,omitempty"`
+	RefSeq   types.U64            `json:"refSeq"`
+	Index    *IndexPoint          `json:"index,omitempty"`
+	Forwards []OptionForwardEntry `json:"forwards"`
+	Fixings  []FixingEntry        `json:"fixings"`
+}
+
+// IndexPoint is the underlying index value.
+type IndexPoint struct {
+	EventT types.U64 `json:"eventT"`
+	Value  string    `json:"value"`
+	Stale  bool      `json:"stale"`
+}
+
+// SettlementPrice is a settlement price for an expiry.
+type SettlementPrice struct {
+	Expiry types.U64 `json:"expiry"`
+	EventT types.U64 `json:"eventT,omitempty"`
+	Price  string    `json:"price"`
+}
+
+// ReferenceAnswer is returned by GET /api/v1/reference.
+type ReferenceAnswer struct {
+	Reference   RefSnapshot       `json:"reference"`
+	Settlements []SettlementPrice `json:"settlements"`
+	FeedSeq     types.U64         `json:"feedSeq"`
+	ReleaseT    types.U64         `json:"releaseT"`
+}
+
+// Mark represents a mark price update for an instrument.
+type Mark struct {
+	Type         string     `json:"type,omitempty"`
+	FeedSeq      types.U64  `json:"feedSeq,omitempty"`
+	ReleaseT     types.U64  `json:"releaseT,omitempty"`
+	Instrument   uint32     `json:"instrument"`
+	InstSeq      types.U64  `json:"instSeq"`
+	EventT       types.U64  `json:"eventT"`
+	Value        string     `json:"value"`
+	OpenInterest *types.U64 `json:"openInterest,omitempty"`
+}
+
+// MarksAnswer is returned by GET /api/v1/marks.
+type MarksAnswer struct {
+	Marks    []Mark    `json:"marks"`
+	FeedSeq  types.U64 `json:"feedSeq"`
+	ReleaseT types.U64 `json:"releaseT"`
+}
+
+// Funding holds a published funding rate entry.
+type Funding struct {
+	Type       string    `json:"type,omitempty"`
+	FeedSeq    types.U64 `json:"feedSeq,omitempty"`
+	ReleaseT   types.U64 `json:"releaseT,omitempty"`
+	Instrument uint32    `json:"instrument"`
+	InstSeq    types.U64 `json:"instSeq"`
+	EventT     types.U64 `json:"eventT"`
+	Rate       string    `json:"rate"`
+	Premium    string    `json:"premium"`
+	Interest   string    `json:"interest"`
+	Mark       string    `json:"mark"`
+}
+
+// PredictedFunding holds the predicted next funding rate.
+type PredictedFunding struct {
+	Rate     string     `json:"rate"`
+	Premium  string     `json:"premium,omitempty"`
+	Interest string     `json:"interest,omitempty"`
+	NextT    *types.U64 `json:"nextT,omitempty"`
+}
+
+// FundingAnswer is returned by GET /api/v1/funding/{id}.
+type FundingAnswer struct {
+	Instrument uint32            `json:"instrument"`
+	Funding    *Funding          `json:"funding"`
+	Predicted  *PredictedFunding `json:"predicted"`
+	FeedSeq    types.U64         `json:"feedSeq"`
+	ReleaseT   types.U64         `json:"releaseT"`
+}
+
+// BookLevel is one price level in an order book snapshot or delta.
+type BookLevel struct {
+	Side  string        `json:"side"`
+	Price types.Uint128 `json:"price"`
+	Qty   types.U64     `json:"qty"`
+}
+
+// BookSnapshot is an L2 order book snapshot.
+type BookSnapshot struct {
+	Type       string      `json:"type,omitempty"`
+	FeedSeq    types.U64   `json:"feedSeq,omitempty"`
+	ReleaseT   types.U64   `json:"releaseT,omitempty"`
+	Instrument uint32      `json:"instrument"`
+	InstSeq    types.U64   `json:"instSeq"`
+	Part       uint32      `json:"part"`
+	LastPart   bool        `json:"lastPart"`
+	Levels     []BookLevel `json:"levels"`
+}
+
+// BookAnswer is returned by GET /api/v1/book/{id}.
+type BookAnswer struct {
+	Book     BookSnapshot `json:"book"`
+	FeedSeq  types.U64    `json:"feedSeq"`
+	ReleaseT types.U64    `json:"releaseT"`
+}
+
+// Trade represents a public trade print.
+type Trade struct {
+	Type       string        `json:"type,omitempty"`
+	FeedSeq    types.U64     `json:"feedSeq,omitempty"`
+	ReleaseT   types.U64     `json:"releaseT,omitempty"`
+	Instrument uint32        `json:"instrument"`
+	InstSeq    types.U64     `json:"instSeq"`
+	EventT     types.U64     `json:"eventT"`
+	TradeID    types.U64     `json:"tradeId"`
+	Price      types.Uint128 `json:"price"`
+	Qty        types.U64     `json:"qty"`
+	TakerSide  string        `json:"takerSide"`
+}
+
+// TradesAnswer is returned by GET /api/v1/trades/{id}.
+type TradesAnswer struct {
+	Instrument uint32    `json:"instrument"`
+	Trades     []Trade   `json:"trades"`
+	FeedSeq    types.U64 `json:"feedSeq"`
+	ReleaseT   types.U64 `json:"releaseT"`
+}
+
+// Bar is an OHLCV candle bar in exact ticks and lots.
+type Bar struct {
+	T      types.U64     `json:"t"`
+	Open   types.Uint128 `json:"o"`
+	High   types.Uint128 `json:"h"`
+	Low    types.Uint128 `json:"l"`
+	Close  types.Uint128 `json:"c"`
+	Volume types.U64     `json:"v"`
+	PQ     types.Uint128 `json:"pq,omitempty"`
+	Trades types.U64     `json:"n,omitempty"`
+}
+
+// Gap describes a discontinuity in candle history.
+type Gap struct {
+	From   types.U64 `json:"from"`
+	To     types.U64 `json:"to"`
+	Reason string    `json:"reason,omitempty"`
+}
+
+// CandlesAnswer is returned by GET /api/v1/candles/{key}.
+type CandlesAnswer struct {
+	Instrument  uint32        `json:"instrument"`
+	Symbol      string        `json:"symbol,omitempty"`
+	TF          string        `json:"tf"`
+	Bars        []Bar         `json:"bars"`
+	Older       bool          `json:"older"`
+	InstSeq     types.U64     `json:"instSeq"`
+	TradeID     types.U64     `json:"tradeId"`
+	SinceT      types.U64     `json:"sinceT"`
+	TotalVolume types.U64     `json:"totalVolume"`
+	TotalPQ     types.Uint128 `json:"totalPq"`
+	ViewSeq     *types.U64    `json:"viewSeq,omitempty"`
+	Complete    *bool         `json:"complete,omitempty"`
+	Dropped     *types.U64    `json:"dropped,omitempty"`
+	RunID       string        `json:"runId,omitempty"`
+	RunStart    *types.U64    `json:"runStart,omitempty"`
+	Gaps        []Gap         `json:"gaps"`
+	Segment     string        `json:"segment,omitempty"`
+	FeedSeq     *types.U64    `json:"feedSeq,omitempty"`
+	ReleaseT    *types.U64    `json:"releaseT,omitempty"`
+}
+
+// IndexBar is an OHLC index bar in exact decimal strings.
+type IndexBar struct {
+	T     types.U64 `json:"t"`
+	Open  string    `json:"o"`
+	High  string    `json:"h"`
+	Low   string    `json:"l"`
+	Close string    `json:"c"`
+}
+
+// IndexAnswer is returned by GET /api/v1/index.
+type IndexAnswer struct {
+	TF    string     `json:"tf"`
+	Bars  []IndexBar `json:"bars"`
+	Older bool       `json:"older"`
+	Gaps  []Gap      `json:"gaps"`
+}
+
+// TriggerRow is an open trigger returned by GET /api/v1/triggers.
+type TriggerRow struct {
+	TriggerID  types.U64     `json:"triggerId"`
+	ClOrdID    types.U64     `json:"clOrdId"`
+	Instrument uint32        `json:"instrument"`
+	Side       string        `json:"side"`
+	Qty        types.U64     `json:"qty"`
+	Source     string        `json:"source"`
+	Op         string        `json:"op"`
+	Level      types.Uint128 `json:"level"`
+	OrdType    string        `json:"ordType"`
+	Price      types.Uint128 `json:"price"`
+	Tif        string        `json:"tif"`
+	ReduceOnly bool          `json:"reduceOnly"`
+	OCO        types.U64     `json:"oco"`
+}
+
+// TriggersAnswer is returned by GET /api/v1/triggers.
+type TriggersAnswer struct {
+	Triggers []TriggerRow `json:"triggers"`
+}
+
+// EquityPoint is one point in the account equity time series.
+type EquityPoint struct {
+	T      types.U64    `json:"t"`
+	Equity types.Int128 `json:"equity"`
+	Cash   types.Int128 `json:"cash,omitempty"`
+}
+
+// EquityAnswer is returned by GET /api/v1/equity.
+type EquityAnswer struct {
+	Equity []EquityPoint `json:"equity"`
+}
+
+// CandleQuery carries optional query parameters for /api/v1/candles/{key} and /api/v1/index.
+type CandleQuery struct {
+	TF      string
+	From    *uint64
+	To      *uint64
+	Limit   *uint32
+	Segment string
+}

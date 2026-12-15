@@ -1,0 +1,692 @@
+// SPDX-License-Identifier: MIT
+
+// Package types provides exact numeric primitives, protocol enums, unified
+// reason codes, errors, and default endpoint constants shared across all
+// Xynthex Go client packages.
+package types
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+	"strconv"
+	"strings"
+)
+
+// Default production endpoints for Xynthex gateways (all TLS).
+const (
+	DefaultRESTBaseURL = "https://xynthex.quantstratum.com"
+	DefaultWSURL       = "wss://xynthex.quantstratum.com/ws"
+	DefaultFIXEndpoint = "xynthex.quantstratum.com:9878"
+	DefaultSBEOEEndp   = "xynthex.quantstratum.com:9879"
+	DefaultSBEMDEndp   = "xynthex.quantstratum.com:9880"
+
+	DefaultFIXTargetCompID = "XYNTHEX"
+)
+
+// Numeric parsing errors.
+var (
+	ErrInvalidUint128 = errors.New("invalid uint128 value")
+	ErrInvalidInt128  = errors.New("invalid int128 value")
+	ErrInvalidDec128  = errors.New("invalid dec128 value")
+	ErrOverflow       = errors.New("integer overflow")
+)
+
+var (
+	bigOne       = big.NewInt(1)
+	bigTwoPow64  = new(big.Int).Lsh(bigOne, 64)
+	bigTwoPow127 = new(big.Int).Lsh(bigOne, 127)
+	bigTwoPow128 = new(big.Int).Lsh(bigOne, 128)
+	bigMaxU128   = new(big.Int).Sub(bigTwoPow128, bigOne)
+	bigMaxI128   = new(big.Int).Sub(bigTwoPow127, bigOne)
+	bigMinI128   = new(big.Int).Neg(bigTwoPow127)
+	bigMask64    = new(big.Int).Sub(bigTwoPow64, bigOne)
+)
+
+// U64 is an unsigned 64-bit integer serialized as a JSON decimal digit string.
+type U64 uint64
+
+// String formats the value as base-10 digits.
+func (v U64) String() string {
+	return strconv.FormatUint(uint64(v), 10)
+}
+
+// MarshalJSON encodes U64 as a quoted decimal string.
+func (v U64) MarshalJSON() ([]byte, error) {
+	return json.Marshal(v.String())
+}
+
+// UnmarshalJSON decodes U64 from a JSON decimal string.
+func (v *U64) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return fmt.Errorf("decode u64 string: %w", err)
+	}
+	parsed, err := strconv.ParseUint(s, 10, 64)
+	if err != nil {
+		return fmt.Errorf("parse u64 %q: %w", s, err)
+	}
+	*v = U64(parsed)
+	return nil
+}
+
+// I64 is a signed 64-bit integer serialized as a JSON signed decimal string.
+type I64 int64
+
+// String formats the value as base-10 signed digits.
+func (v I64) String() string {
+	return strconv.FormatInt(int64(v), 10)
+}
+
+// MarshalJSON encodes I64 as a quoted decimal string.
+func (v I64) MarshalJSON() ([]byte, error) {
+	return json.Marshal(v.String())
+}
+
+// UnmarshalJSON decodes I64 from a JSON signed decimal string.
+func (v *I64) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return fmt.Errorf("decode i64 string: %w", err)
+	}
+	parsed, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return fmt.Errorf("parse i64 %q: %w", s, err)
+	}
+	*v = I64(parsed)
+	return nil
+}
+
+// Uint128 is an exact unsigned 128-bit integer (Ticks128 on the SBE wire).
+type Uint128 struct {
+	Lo uint64
+	Hi uint64
+}
+
+// Uint128FromUint64 constructs a Uint128 from a uint64.
+func Uint128FromUint64(v uint64) Uint128 {
+	return Uint128{Lo: v, Hi: 0}
+}
+
+// Uint128FromBigInt converts a non-negative big.Int into Uint128.
+func Uint128FromBigInt(v *big.Int) (Uint128, error) {
+	if v == nil || v.Sign() < 0 || v.Cmp(bigMaxU128) > 0 {
+		return Uint128{}, ErrInvalidUint128
+	}
+	lo := new(big.Int).And(v, bigMask64).Uint64()
+	hi := new(big.Int).Rsh(v, 64).Uint64()
+	return Uint128{Lo: lo, Hi: hi}, nil
+}
+
+// ParseUint128 parses an unsigned base-10 integer string into Uint128.
+func ParseUint128(s string) (Uint128, error) {
+	if s == "" || strings.HasPrefix(s, "+") || strings.HasPrefix(s, "-") {
+		return Uint128{}, fmt.Errorf("%w: %q", ErrInvalidUint128, s)
+	}
+	v, ok := new(big.Int).SetString(s, 10)
+	if !ok {
+		return Uint128{}, fmt.Errorf("%w: %q", ErrInvalidUint128, s)
+	}
+	return Uint128FromBigInt(v)
+}
+
+// IsZero reports whether the value equals zero.
+func (u Uint128) IsZero() bool {
+	return u.Lo == 0 && u.Hi == 0
+}
+
+// BigInt returns an exact *big.Int copy of u.
+func (u Uint128) BigInt() *big.Int {
+	hi := new(big.Int).SetUint64(u.Hi)
+	hi.Lsh(hi, 64)
+	lo := new(big.Int).SetUint64(u.Lo)
+	return hi.Or(hi, lo)
+}
+
+// String formats u as a base-10 unsigned decimal string.
+func (u Uint128) String() string {
+	if u.Hi == 0 {
+		return strconv.FormatUint(u.Lo, 10)
+	}
+	return u.BigInt().String()
+}
+
+// MarshalJSON encodes Uint128 as a JSON decimal string.
+func (u Uint128) MarshalJSON() ([]byte, error) {
+	return json.Marshal(u.String())
+}
+
+// UnmarshalJSON decodes Uint128 from a JSON decimal string.
+func (u *Uint128) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return fmt.Errorf("decode uint128 string: %w", err)
+	}
+	parsed, err := ParseUint128(s)
+	if err != nil {
+		return err
+	}
+	*u = parsed
+	return nil
+}
+
+// Int128 is an exact signed two's-complement 128-bit integer (Quanta128 on the SBE wire).
+// Lo holds the unsigned low 64 bits and Hi holds the signed high 64 bits.
+type Int128 struct {
+	Lo uint64
+	Hi int64
+}
+
+// Int128FromInt64 constructs an Int128 from an int64 with sign extension.
+func Int128FromInt64(v int64) Int128 {
+	if v < 0 {
+		return Int128{Lo: uint64(v), Hi: -1}
+	}
+	return Int128{Lo: uint64(v), Hi: 0}
+}
+
+// Int128FromBigInt converts a big.Int in [-2^127, 2^127-1] into Int128.
+func Int128FromBigInt(v *big.Int) (Int128, error) {
+	if v == nil || v.Cmp(bigMinI128) < 0 || v.Cmp(bigMaxI128) > 0 {
+		return Int128{}, ErrInvalidInt128
+	}
+	twos := new(big.Int).Set(v)
+	if twos.Sign() < 0 {
+		twos.Add(twos, bigTwoPow128)
+	}
+	lo := new(big.Int).And(twos, bigMask64).Uint64()
+	hiU := new(big.Int).Rsh(twos, 64).Uint64()
+	return Int128{Lo: lo, Hi: int64(hiU)}, nil
+}
+
+// ParseInt128 parses a signed base-10 integer string into Int128.
+func ParseInt128(s string) (Int128, error) {
+	if s == "" || strings.HasPrefix(s, "+") {
+		return Int128{}, fmt.Errorf("%w: %q", ErrInvalidInt128, s)
+	}
+	v, ok := new(big.Int).SetString(s, 10)
+	if !ok {
+		return Int128{}, fmt.Errorf("%w: %q", ErrInvalidInt128, s)
+	}
+	return Int128FromBigInt(v)
+}
+
+// IsZero reports whether the value equals zero.
+func (i Int128) IsZero() bool {
+	return i.Lo == 0 && i.Hi == 0
+}
+
+// BigInt returns an exact *big.Int representation of i.
+func (i Int128) BigInt() *big.Int {
+	hi := new(big.Int).SetInt64(i.Hi)
+	hi.Lsh(hi, 64)
+	lo := new(big.Int).SetUint64(i.Lo)
+	return hi.Add(hi, lo)
+}
+
+// String formats i as a signed base-10 decimal string.
+func (i Int128) String() string {
+	return i.BigInt().String()
+}
+
+// MarshalJSON encodes Int128 as a JSON decimal string.
+func (i Int128) MarshalJSON() ([]byte, error) {
+	return json.Marshal(i.String())
+}
+
+// UnmarshalJSON decodes Int128 from a JSON decimal string.
+func (i *Int128) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return fmt.Errorf("decode int128 string: %w", err)
+	}
+	parsed, err := ParseInt128(s)
+	if err != nil {
+		return err
+	}
+	*i = parsed
+	return nil
+}
+
+// Dec128 is an exact base-10 scaled decimal matching the SBE Dec128 composite:
+// value = Int128{Lo, Hi} * 10^(-Scale).
+type Dec128 struct {
+	Lo    uint64
+	Hi    int64
+	Scale uint8
+}
+
+// Mantissa returns the signed 128-bit integer mantissa.
+func (d Dec128) Mantissa() Int128 {
+	return Int128{Lo: d.Lo, Hi: d.Hi}
+}
+
+// ParseDec128 parses an exact decimal string (e.g. "0.01", "-123.4500", "42").
+func ParseDec128(s string) (Dec128, error) {
+	if s == "" || strings.HasPrefix(s, "+") {
+		return Dec128{}, fmt.Errorf("%w: %q", ErrInvalidDec128, s)
+	}
+	neg := false
+	raw := s
+	if strings.HasPrefix(raw, "-") {
+		neg = true
+		raw = raw[1:]
+	}
+	if raw == "" {
+		return Dec128{}, fmt.Errorf("%w: %q", ErrInvalidDec128, s)
+	}
+	parts := strings.Split(raw, ".")
+	if len(parts) > 2 {
+		return Dec128{}, fmt.Errorf("%w: %q", ErrInvalidDec128, s)
+	}
+	intPart := parts[0]
+	fracPart := ""
+	if len(parts) == 2 {
+		fracPart = parts[1]
+		if fracPart == "" {
+			return Dec128{}, fmt.Errorf("%w: %q", ErrInvalidDec128, s)
+		}
+	}
+	if intPart == "" {
+		return Dec128{}, fmt.Errorf("%w: %q", ErrInvalidDec128, s)
+	}
+	if len(fracPart) > 255 {
+		return Dec128{}, fmt.Errorf("%w: scale exceeds 255 in %q", ErrInvalidDec128, s)
+	}
+	digits := intPart + fracPart
+	for idx := 0; idx < len(digits); idx++ {
+		if digits[idx] < '0' || digits[idx] > '9' {
+			return Dec128{}, fmt.Errorf("%w: %q", ErrInvalidDec128, s)
+		}
+	}
+	signedDigits := digits
+	if neg {
+		signedDigits = "-" + digits
+	}
+	m, err := ParseInt128(signedDigits)
+	if err != nil {
+		return Dec128{}, fmt.Errorf("%w: %v", ErrInvalidDec128, err)
+	}
+	return Dec128{
+		Lo:    m.Lo,
+		Hi:    m.Hi,
+		Scale: uint8(len(fracPart)),
+	}, nil
+}
+
+// String formats Dec128 as an exact decimal string preserving Scale digits after the decimal point.
+func (d Dec128) String() string {
+	m := d.Mantissa().BigInt()
+	if d.Scale == 0 {
+		return m.String()
+	}
+	neg := m.Sign() < 0
+	abs := new(big.Int).Abs(m)
+	digits := abs.String()
+	scale := int(d.Scale)
+	var b strings.Builder
+	if neg {
+		b.WriteByte('-')
+	}
+	if len(digits) <= scale {
+		b.WriteString("0.")
+		for i := 0; i < scale-len(digits); i++ {
+			b.WriteByte('0')
+		}
+		b.WriteString(digits)
+	} else {
+		split := len(digits) - scale
+		b.WriteString(digits[:split])
+		b.WriteByte('.')
+		b.WriteString(digits[split:])
+	}
+	return b.String()
+}
+
+// MarshalJSON encodes Dec128 as a JSON decimal string.
+func (d Dec128) MarshalJSON() ([]byte, error) {
+	return json.Marshal(d.String())
+}
+
+// UnmarshalJSON decodes Dec128 from a JSON decimal string.
+func (d *Dec128) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return fmt.Errorf("decode dec128 string: %w", err)
+	}
+	parsed, err := ParseDec128(s)
+	if err != nil {
+		return err
+	}
+	*d = parsed
+	return nil
+}
+
+// ReasonCode is the unified S1 rejection reason code (0..31) across all Xynthex gateways.
+type ReasonCode uint16
+
+// Unified S1 reason codes (0..31).
+const (
+	ReasonUnknownInstrument      ReasonCode = 0
+	ReasonNotActive              ReasonCode = 1
+	ReasonDuplicateClOrdID       ReasonCode = 2
+	ReasonQuantityOutOfRange     ReasonCode = 3
+	ReasonZeroPrice              ReasonCode = 4
+	ReasonZeroQuantity           ReasonCode = 5
+	ReasonRateLimited            ReasonCode = 6
+	ReasonInsufficientCollateral ReasonCode = 7
+	ReasonAdmissionOther         ReasonCode = 8
+	ReasonNoOppositePrice        ReasonCode = 9
+	ReasonCollarOverflow         ReasonCode = 10
+	ReasonOrderIDExhausted       ReasonCode = 11
+	ReasonBookRefused            ReasonCode = 12
+	ReasonPriceBand              ReasonCode = 13
+	ReasonLeafRefused            ReasonCode = 14
+	ReasonUnknownOrder           ReasonCode = 15
+	ReasonNotOwner               ReasonCode = 16
+	ReasonSessionNotOpen         ReasonCode = 17
+	ReasonSessionAccountMismatch ReasonCode = 18
+	ReasonIngressFull            ReasonCode = 19
+	ReasonSessionLimit           ReasonCode = 20
+	ReasonInvalidClOrdID         ReasonCode = 21
+	ReasonInvalidPrice           ReasonCode = 22
+	ReasonInvalidQuantity        ReasonCode = 23
+	ReasonUnknownOrderRef        ReasonCode = 24
+	ReasonUnsupported            ReasonCode = 25
+	ReasonRunEnded               ReasonCode = 26
+	ReasonNotLoggedOn            ReasonCode = 27
+	ReasonNotAuthorized          ReasonCode = 28
+	ReasonUnknownAccount         ReasonCode = 29
+	ReasonNotExternal            ReasonCode = 30
+	ReasonReduceOnly             ReasonCode = 31
+)
+
+var reasonNames = [32]string{
+	ReasonUnknownInstrument:      "UnknownInstrument",
+	ReasonNotActive:              "NotActive",
+	ReasonDuplicateClOrdID:       "DuplicateClOrdId",
+	ReasonQuantityOutOfRange:     "QuantityOutOfRange",
+	ReasonZeroPrice:              "ZeroPrice",
+	ReasonZeroQuantity:           "ZeroQuantity",
+	ReasonRateLimited:            "RateLimited",
+	ReasonInsufficientCollateral: "InsufficientCollateral",
+	ReasonAdmissionOther:         "AdmissionOther",
+	ReasonNoOppositePrice:        "NoOppositePrice",
+	ReasonCollarOverflow:         "CollarOverflow",
+	ReasonOrderIDExhausted:       "OrderIdExhausted",
+	ReasonBookRefused:            "BookRefused",
+	ReasonPriceBand:              "PriceBand",
+	ReasonLeafRefused:            "LeafRefused",
+	ReasonUnknownOrder:           "UnknownOrder",
+	ReasonNotOwner:               "NotOwner",
+	ReasonSessionNotOpen:         "SessionNotOpen",
+	ReasonSessionAccountMismatch: "SessionAccountMismatch",
+	ReasonIngressFull:            "IngressFull",
+	ReasonSessionLimit:           "SessionLimit",
+	ReasonInvalidClOrdID:         "InvalidClOrdId",
+	ReasonInvalidPrice:           "InvalidPrice",
+	ReasonInvalidQuantity:        "InvalidQuantity",
+	ReasonUnknownOrderRef:        "UnknownOrderRef",
+	ReasonUnsupported:            "Unsupported",
+	ReasonRunEnded:               "RunEnded",
+	ReasonNotLoggedOn:            "NotLoggedOn",
+	ReasonNotAuthorized:          "NotAuthorized",
+	ReasonUnknownAccount:         "UnknownAccount",
+	ReasonNotExternal:            "NotExternal",
+	ReasonReduceOnly:             "ReduceOnly",
+}
+
+// String returns the canonical S1 name for the reason code.
+func (r ReasonCode) String() string {
+	if int(r) < len(reasonNames) {
+		return reasonNames[r]
+	}
+	return fmt.Sprintf("UnknownReason(%d)", uint16(r))
+}
+
+// ParseReasonCode resolves a canonical S1 reason name (optionally with ":detail") to ReasonCode.
+func ParseReasonCode(name string) (ReasonCode, bool) {
+	base := name
+	if idx := strings.IndexByte(name, ':'); idx >= 0 {
+		base = name[:idx]
+	}
+	for code, n := range reasonNames {
+		if n == base {
+			return ReasonCode(code), true
+		}
+	}
+	return 0, false
+}
+
+// Side is the order or book side.
+type Side uint8
+
+const (
+	SideBuy  Side = 0
+	SideSell Side = 1
+)
+
+// WSString returns the WebSocket JSON representation ("buy" or "sell").
+func (s Side) WSString() string {
+	if s == SideSell {
+		return "sell"
+	}
+	return "buy"
+}
+
+// FIXString returns the FIX 4.4 Side (54) value ("1" or "2").
+func (s Side) FIXString() string {
+	if s == SideSell {
+		return "2"
+	}
+	return "1"
+}
+
+// OrdType is the order type on SBE and WebSocket.
+type OrdType uint8
+
+const (
+	OrdTypeLimit  OrdType = 0
+	OrdTypeMarket OrdType = 1
+)
+
+// WSString returns the WebSocket JSON representation ("limit" or "market").
+func (o OrdType) WSString() string {
+	if o == OrdTypeMarket {
+		return "market"
+	}
+	return "limit"
+}
+
+// Tif is the Time-In-Force instruction.
+type Tif uint8
+
+const (
+	TifGTC Tif = 0
+	TifIOC Tif = 1
+	TifFOK Tif = 2
+)
+
+// WSString returns the WebSocket JSON representation ("gtc", "ioc", or "fok").
+func (t Tif) WSString() string {
+	switch t {
+	case TifIOC:
+		return "ioc"
+	case TifFOK:
+		return "fok"
+	default:
+		return "gtc"
+	}
+}
+
+// FIXString returns the FIX 4.4 TimeInForce (59) value ("1", "3", or "4").
+func (t Tif) FIXString() string {
+	switch t {
+	case TifIOC:
+		return "3"
+	case TifFOK:
+		return "4"
+	default:
+		return "1"
+	}
+}
+
+// CodMode is the Cancel-on-Disconnect session setting.
+type CodMode uint8
+
+const (
+	CodAccountDefault CodMode = 0
+	CodOn             CodMode = 1
+	CodOff            CodMode = 2
+)
+
+// WSString returns the WebSocket JSON representation.
+func (c CodMode) WSString() string {
+	switch c {
+	case CodOn:
+		return "on"
+	case CodOff:
+		return "off"
+	default:
+		return "accountDefault"
+	}
+}
+
+// CancelBy identifies how an order is referenced in cancel or replace requests.
+type CancelBy uint8
+
+const (
+	CancelByOrderID CancelBy = 0
+	CancelByClOrdID CancelBy = 1
+)
+
+// WSString returns the WebSocket JSON representation ("orderId" or "clOrdId").
+func (b CancelBy) WSString() string {
+	if b == CancelByClOrdID {
+		return "clOrdId"
+	}
+	return "orderId"
+}
+
+// TriggerSource identifies the reference price source for a trigger order.
+type TriggerSource uint8
+
+const (
+	TriggerSourceLast  TriggerSource = 0
+	TriggerSourceMark  TriggerSource = 1
+	TriggerSourceIndex TriggerSource = 2
+)
+
+// WSString returns the WebSocket JSON representation ("last", "mark", or "index").
+func (s TriggerSource) WSString() string {
+	switch s {
+	case TriggerSourceMark:
+		return "mark"
+	case TriggerSourceIndex:
+		return "index"
+	default:
+		return "last"
+	}
+}
+
+// FIXString returns the FIX 4.4 TriggerSource (20019) value ("1", "2", or "3").
+func (s TriggerSource) FIXString() string {
+	switch s {
+	case TriggerSourceMark:
+		return "2"
+	case TriggerSourceIndex:
+		return "3"
+	default:
+		return "1"
+	}
+}
+
+// TriggerOp is the comparison operator for a trigger level.
+type TriggerOp uint8
+
+const (
+	TriggerOpAtOrAbove TriggerOp = 0
+	TriggerOpAtOrBelow TriggerOp = 1
+)
+
+// WSString returns the WebSocket JSON representation ("atOrAbove" or "atOrBelow").
+func (o TriggerOp) WSString() string {
+	if o == TriggerOpAtOrBelow {
+		return "atOrBelow"
+	}
+	return "atOrAbove"
+}
+
+// SubScope is the market-data subscription scope.
+type SubScope uint8
+
+const (
+	SubScopeInstruments SubScope = 0
+	SubScopeAll         SubScope = 1
+	SubScopeReference   SubScope = 2
+	SubScopeDefinitions SubScope = 3
+)
+
+// WSString returns the WebSocket JSON representation.
+func (s SubScope) WSString() string {
+	switch s {
+	case SubScopeAll:
+		return "all"
+	case SubScopeReference:
+		return "reference"
+	case SubScopeDefinitions:
+		return "definitions"
+	default:
+		return "instruments"
+	}
+}
+
+// InstrumentKind identifies the product class of an instrument.
+type InstrumentKind uint8
+
+const (
+	InstrumentKindSpot      InstrumentKind = 0
+	InstrumentKindFuture    InstrumentKind = 1
+	InstrumentKindPerpetual InstrumentKind = 2
+	InstrumentKindOption    InstrumentKind = 3
+)
+
+// PutCall identifies option right.
+type PutCall uint8
+
+const (
+	PutCallNone PutCall = 0
+	PutCallCall PutCall = 1
+	PutCallPut  PutCall = 2
+)
+
+// InstrumentStatus identifies the lifecycle state of an instrument.
+type InstrumentStatus uint8
+
+const (
+	InstrumentStatusActive   InstrumentStatus = 0
+	InstrumentStatusHalted   InstrumentStatus = 1
+	InstrumentStatusSettling InstrumentStatus = 2
+	InstrumentStatusExpired  InstrumentStatus = 3
+)
+
+// APIError represents an HTTP error response from the Xynthex REST gateway.
+type APIError struct {
+	StatusCode int
+	Reason     string
+	Body       string
+}
+
+// Error implements the error interface.
+func (e *APIError) Error() string {
+	if e.Reason != "" {
+		return fmt.Sprintf("xynthex api error (status %d): %s", e.StatusCode, e.Reason)
+	}
+	return fmt.Sprintf("xynthex api error (status %d): %s", e.StatusCode, e.Body)
+}
+
+// ReasonCode attempts to parse the structured S1 ReasonCode from Reason.
+func (e *APIError) ReasonCode() (ReasonCode, bool) {
+	return ParseReasonCode(e.Reason)
+}

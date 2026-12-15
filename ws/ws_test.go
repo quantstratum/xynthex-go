@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: MIT
+
+package ws
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/coder/websocket"
+	"github.com/quantstratum/xynthex-go/types"
+)
+
+func TestDecodeServerMessages(t *testing.T) {
+	frames := []struct {
+		raw      string
+		wantType string
+	}{
+		{`{"type":"welcome","protocol":1,"feed":1,"heartbeatMs":5000,"cashDecimals":6,"xyzQuantum":"0.001"}`, "welcome"},
+		{`{"type":"runStatus","k":"1.0","lagNs":"50","lateCount":"0","sealed":false}`, "runStatus"},
+		{`{"type":"subscribed","id":1,"scope":"all"}`, "subscribed"},
+		{`{"type":"bookSnapshot","feedSeq":"10","releaseT":"100","instrument":1,"instSeq":"2","part":0,"lastPart":true,"levels":[{"side":"buy","price":"10000","qty":"25"}]}`, "bookSnapshot"},
+		{`{"type":"trade","feedSeq":"11","releaseT":"101","instrument":1,"instSeq":"3","eventT":"100","tradeId":"7","price":"10005","qty":"3","takerSide":"buy"}`, "trade"},
+		{`{"type":"sessionInfo","session":42,"account":7,"cod":"on","cashDecimals":6,"xyzQuantum":"0.001"}`, "sessionInfo"},
+		{`{"type":"orderAccepted","acctSeq":"1","seq":"2","index":0,"t":"500","session":42,"replayed":false,"orderId":"99","clOrdId":"1001","instrument":1,"side":"buy","cumQty":"0","cumCash":"0","leaves":"10","status":"open","limit":"10000"}`, "orderAccepted"},
+		{`{"type":"fill","acctSeq":"2","seq":"3","index":0,"t":"501","session":42,"replayed":false,"orderId":"99","clOrdId":"1001","instrument":1,"side":"buy","cumQty":"10","cumCash":"1000000","leaves":"0","status":"filled","tradeId":"7","liquidity":"taker","price":"10000","qty":"10","fee":"500"}`, "fill"},
+		{`{"type":"triggerAccepted","acctSeq":"3","seq":"4","index":0,"t":"502","session":42,"replayed":false,"triggerId":"5","clOrdId":"2001","instrument":1,"side":"sell","qty":"5","source":"mark","op":"atOrBelow","level":"9900","ordType":"market","price":"0","tif":"ioc","reduceOnly":true,"oco":"0"}`, "triggerAccepted"},
+		{`{"type":"futureExtension","foo":"bar"}`, "futureExtension"},
+	}
+
+	for _, tc := range frames {
+		msg, err := DecodeServerMessage([]byte(tc.raw))
+		if err != nil {
+			t.Fatalf("DecodeServerMessage(%s): %v", tc.raw, err)
+		}
+		if msg.MessageType() != tc.wantType {
+			t.Fatalf("got type %q, want %q", msg.MessageType(), tc.wantType)
+		}
+	}
+}
+
+func TestWSLoopbackHandshakeAndOrders(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() {
+			_ = conn.Close(websocket.StatusNormalClosure, "")
+		}()
+
+		ctx := r.Context()
+		// 1. Expect hello
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		var hello HelloReq
+		if err := json.Unmarshal(data, &hello); err != nil || hello.Type != "hello" || hello.Token != "tok123" {
+			_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"error","reason":"NotAuthorized"}`))
+			return
+		}
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"welcome","protocol":1,"feed":1,"heartbeatMs":5000,"cashDecimals":6,"xyzQuantum":"0.001"}`))
+
+		// 2. Expect subscribe
+		_, data, err = conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		var sub SubscribeReq
+		if err := json.Unmarshal(data, &sub); err != nil || sub.Type != "subscribe" || sub.Scope != "all" {
+			return
+		}
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"subscribed","id":1,"scope":"all"}`))
+
+		// 3. Expect openSession
+		_, data, err = conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		var open OpenSessionReq
+		if err := json.Unmarshal(data, &open); err != nil || open.Type != "openSession" || open.Cod != "on" {
+			return
+		}
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"sessionInfo","id":2,"session":9,"account":7,"cod":"on","cashDecimals":6,"xyzQuantum":"0.001"}`))
+
+		// 4. Expect newOrder
+		_, data, err = conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		var ord NewOrderReq
+		if err := json.Unmarshal(data, &ord); err != nil || ord.Type != "newOrder" || ord.ClOrdID != 1001 {
+			return
+		}
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"orderAccepted","acctSeq":"1","seq":"1","index":0,"t":"10","session":9,"replayed":false,"orderId":"55","clOrdId":"1001","instrument":1,"side":"buy","cumQty":"0","cumCash":"0","leaves":"10","status":"open","limit":"10000"}`))
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	ctx := context.Background()
+	client, welcome, err := Dial(ctx, DialOptions{
+		URL:        wsURL,
+		Token:      "tok123",
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("Dial failed: %v", err)
+	}
+	defer func() {
+		_ = client.Close()
+	}()
+	if welcome.CashDecimals != 6 || welcome.XYZQuantum != "0.001" {
+		t.Fatalf("unexpected welcome: %+v", welcome)
+	}
+
+	if err := client.Subscribe(ctx, 1, "all", nil); err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	msg, err := client.ReadMessage(ctx)
+	if err != nil {
+		t.Fatalf("ReadMessage subscribed: %v", err)
+	}
+	if _, ok := msg.(*SubscribedMsg); !ok {
+		t.Fatalf("expected *SubscribedMsg, got %T", msg)
+	}
+
+	if err := client.OpenSession(ctx, 2, types.CodOn); err != nil {
+		t.Fatalf("OpenSession: %v", err)
+	}
+	msg, err = client.ReadMessage(ctx)
+	if err != nil {
+		t.Fatalf("ReadMessage sessionInfo: %v", err)
+	}
+	si, ok := msg.(*SessionInfoMsg)
+	if !ok || si.Session != 9 {
+		t.Fatalf("expected *SessionInfoMsg(9), got %#v", msg)
+	}
+
+	err = client.NewOrder(ctx, NewOrderReq{
+		ReqID:      1,
+		ClOrdID:    1001,
+		Instrument: 1,
+		Side:       types.SideBuy.WSString(),
+		Qty:        10,
+		OrdType:    types.OrdTypeLimit.WSString(),
+		Price:      types.Uint128FromUint64(10000),
+		Tif:        types.TifGTC.WSString(),
+	})
+	if err != nil {
+		t.Fatalf("NewOrder: %v", err)
+	}
+	msg, err = client.ReadMessage(ctx)
+	if err != nil {
+		t.Fatalf("ReadMessage orderAccepted: %v", err)
+	}
+	acc, ok := msg.(*OrderAcceptedMsg)
+	if !ok || acc.OrderID != 55 || acc.Limit.Lo != 10000 {
+		t.Fatalf("expected *OrderAcceptedMsg(55), got %#v", msg)
+	}
+}

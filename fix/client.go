@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: MIT
+
+package fix
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"fmt"
+	"net"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/quantstratum/xynthex-go/types"
+)
+
+// DialOptions configures a FIX 4.4 TLS connection.
+type DialOptions struct {
+	Endpoint     string
+	AccountID    uint32
+	SenderCompID string // defaults to "ACC<AccountID>"
+	TargetCompID string // defaults to "XYNTHEX"
+	TLSConfig    *tls.Config
+	Timeout      time.Duration
+}
+
+// Client is a FIX 4.4 session client over TLS TCP.
+type Client struct {
+	conn         net.Conn
+	reader       *bufio.Reader
+	senderCompID string
+	targetCompID string
+	accountID    uint32
+
+	writeMu sync.Mutex
+	readMu  sync.Mutex
+	nextSeq uint64
+}
+
+// Dial opens a TLS TCP connection to the Xynthex FIX 4.4 gateway.
+func Dial(ctx context.Context, opts DialOptions) (*Client, error) {
+	endpoint := opts.Endpoint
+	if endpoint == "" {
+		endpoint = types.DefaultFIXEndpoint
+	}
+	host, _, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("invalid fix endpoint %q: %w", endpoint, err)
+	}
+	tlsCfg := opts.TLSConfig
+	if tlsCfg == nil {
+		tlsCfg = &tls.Config{
+			ServerName: host,
+			MinVersion: tls.VersionTLS12,
+		}
+	}
+	dialer := &tls.Dialer{
+		NetDialer: &net.Dialer{Timeout: opts.Timeout},
+		Config:    tlsCfg,
+	}
+	conn, err := dialer.DialContext(ctx, "tcp", endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("fix dial %s: %w", endpoint, err)
+	}
+	return NewClientFromConn(conn, opts), nil
+}
+
+// NewClientFromConn wraps an existing net.Conn (useful for custom transports and tests).
+func NewClientFromConn(conn net.Conn, opts DialOptions) *Client {
+	sender := opts.SenderCompID
+	if sender == "" {
+		sender = "ACC" + strconv.FormatUint(uint64(opts.AccountID), 10)
+	}
+	target := opts.TargetCompID
+	if target == "" {
+		target = types.DefaultFIXTargetCompID
+	}
+	return &Client{
+		conn:         conn,
+		reader:       bufio.NewReaderSize(conn, 16*1024),
+		senderCompID: sender,
+		targetCompID: target,
+		accountID:    opts.AccountID,
+		nextSeq:      1,
+	}
+}
+
+func (c *Client) applyWriteDeadline(ctx context.Context) error {
+	if dl, ok := ctx.Deadline(); ok {
+		return c.conn.SetWriteDeadline(dl)
+	}
+	return c.conn.SetWriteDeadline(time.Time{})
+}
+
+func (c *Client) applyReadDeadline(ctx context.Context) error {
+	if dl, ok := ctx.Deadline(); ok {
+		return c.conn.SetReadDeadline(dl)
+	}
+	return c.conn.SetReadDeadline(time.Time{})
+}
+
+// Send encodes and writes a FIX 4.4 message with an atomically incremented MsgSeqNum.
+func (c *Client) Send(ctx context.Context, msgType string, body []Field) (uint64, error) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	seq := c.nextSeq
+	frame, err := Encode(msgType, seq, c.senderCompID, c.targetCompID, time.Now().UTC(), body)
+	if err != nil {
+		return 0, err
+	}
+	if err := c.applyWriteDeadline(ctx); err != nil {
+		return 0, err
+	}
+	if _, err := c.conn.Write(frame); err != nil {
+		return 0, fmt.Errorf("write fix %s: %w", msgType, err)
+	}
+	c.nextSeq++
+	return seq, nil
+}
+
+// ReadMessage reads and decodes the next FIX 4.4 message from the connection.
+func (c *Client) ReadMessage(ctx context.Context) (Message, error) {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+
+	if err := c.applyReadDeadline(ctx); err != nil {
+		return nil, err
+	}
+	frame, err := ReadFrame(c.reader)
+	if err != nil {
+		return nil, fmt.Errorf("read fix frame: %w", err)
+	}
+	raw, err := Decode(frame)
+	if err != nil {
+		return nil, err
+	}
+	return ParseMessage(raw)
+}
+
+// Logon sends Logon (35=A) and waits for the server Logon reply.
+func (c *Client) Logon(ctx context.Context, req LogonRequest) (*LogonMessage, error) {
+	hb := req.HeartBtInt
+	if hb == 0 {
+		hb = 30
+	}
+	acct := req.AccountID
+	if acct == 0 {
+		acct = c.accountID
+	}
+	fields := []Field{
+		{Tag: TagEncryptMethod, Value: "0"},
+		{Tag: TagHeartBtInt, Value: formatUint32(hb)},
+		{Tag: TagResetSeqNumFlag, Value: "Y"},
+		{Tag: TagUsername, Value: formatUint32(acct)},
+		{Tag: TagPassword, Value: req.Token},
+	}
+	if req.CancelOnDisconnect != nil {
+		v := "N"
+		if *req.CancelOnDisconnect {
+			v = "Y"
+		}
+		fields = append(fields, Field{Tag: TagCancelOnDisconnect, Value: v})
+	}
+	if _, err := c.Send(ctx, MsgLogon, fields); err != nil {
+		return nil, err
+	}
+	msg, err := c.ReadMessage(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("await fix logon: %w", err)
+	}
+	switch m := msg.(type) {
+	case *LogonMessage:
+		return m, nil
+	case *LogoutMessage:
+		return nil, fmt.Errorf("fix logon rejected: %s", m.Text)
+	default:
+		return nil, fmt.Errorf("fix expected logon (A), got %s", msg.FIXMsgType())
+	}
+}
+
+// Logout sends Logout (35=5).
+func (c *Client) Logout(ctx context.Context, text string) error {
+	var fields []Field
+	if text != "" {
+		fields = append(fields, Field{Tag: TagText, Value: text})
+	}
+	_, err := c.Send(ctx, MsgLogout, fields)
+	return err
+}
+
+// Heartbeat sends Heartbeat (35=0), optionally echoing TestReqID (112).
+func (c *Client) Heartbeat(ctx context.Context, testReqID string) error {
+	var fields []Field
+	if testReqID != "" {
+		fields = append(fields, Field{Tag: TagTestReqID, Value: testReqID})
+	}
+	_, err := c.Send(ctx, MsgHeartbeat, fields)
+	return err
+}
+
+// TestRequest sends TestRequest (35=1).
+func (c *Client) TestRequest(ctx context.Context, testReqID string) error {
+	_, err := c.Send(ctx, MsgTestRequest, []Field{{Tag: TagTestReqID, Value: testReqID}})
+	return err
+}
+
+// NewOrderSingle sends NewOrderSingle (35=D).
+func (c *Client) NewOrderSingle(ctx context.Context, req NewOrderSingleRequest) (uint64, error) {
+	ts := req.TransactTime
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	fields := []Field{
+		{Tag: TagClOrdID, Value: formatUint64(req.ClOrdID)},
+	}
+	if req.Account != "" {
+		fields = append(fields, Field{Tag: TagAccount, Value: req.Account})
+	}
+	if req.Symbol != "" {
+		fields = append(fields, Field{Tag: TagSymbol, Value: req.Symbol})
+	}
+	if req.SecurityID != nil {
+		fields = append(fields,
+			Field{Tag: TagSecurityID, Value: formatUint32(*req.SecurityID)},
+			Field{Tag: TagSecurityIDSource, Value: "8"},
+		)
+	}
+	fields = append(fields,
+		Field{Tag: TagSide, Value: req.Side.FIXString()},
+		Field{Tag: TagTransactTime, Value: FormatUTCTimestamp(ts)},
+		Field{Tag: TagOrderQty, Value: formatUint64(req.OrderQty)},
+		Field{Tag: TagOrdType, Value: req.OrdType},
+	)
+	if req.Price != "" {
+		fields = append(fields, Field{Tag: TagPrice, Value: req.Price})
+	}
+	if req.StopPx != "" {
+		fields = append(fields, Field{Tag: TagStopPx, Value: req.StopPx})
+	}
+	if req.TimeInForce != "" {
+		fields = append(fields, Field{Tag: TagTimeInForce, Value: req.TimeInForce})
+	}
+	if req.ExecInst != "" {
+		fields = append(fields, Field{Tag: TagExecInst, Value: req.ExecInst})
+	}
+	if req.TriggerSource != nil {
+		fields = append(fields, Field{Tag: TagTriggerSource, Value: req.TriggerSource.FIXString()})
+	}
+	return c.Send(ctx, MsgNewOrderSingle, fields)
+}
+
+// CancelOrder sends OrderCancelRequest (35=F).
+func (c *Client) CancelOrder(ctx context.Context, req OrderCancelRequest) (uint64, error) {
+	ts := req.TransactTime
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	fields := []Field{
+		{Tag: TagClOrdID, Value: formatUint64(req.ClOrdID)},
+		{Tag: TagOrigClOrdID, Value: formatUint64(req.OrigClOrdID)},
+	}
+	if req.OrderID != "" {
+		fields = append(fields, Field{Tag: TagOrderID, Value: req.OrderID})
+	}
+	if req.Account != "" {
+		fields = append(fields, Field{Tag: TagAccount, Value: req.Account})
+	}
+	if req.Symbol != "" {
+		fields = append(fields, Field{Tag: TagSymbol, Value: req.Symbol})
+	}
+	if req.SecurityID != nil {
+		fields = append(fields,
+			Field{Tag: TagSecurityID, Value: formatUint32(*req.SecurityID)},
+			Field{Tag: TagSecurityIDSource, Value: "8"},
+		)
+	}
+	fields = append(fields,
+		Field{Tag: TagSide, Value: req.Side.FIXString()},
+		Field{Tag: TagTransactTime, Value: FormatUTCTimestamp(ts)},
+	)
+	if req.OrderQty != nil {
+		fields = append(fields, Field{Tag: TagOrderQty, Value: formatUint64(*req.OrderQty)})
+	}
+	return c.Send(ctx, MsgOrderCancelRequest, fields)
+}
+
+// ReplaceOrder sends OrderCancelReplaceRequest (35=G).
+func (c *Client) ReplaceOrder(ctx context.Context, req OrderCancelReplaceRequest) (uint64, error) {
+	ts := req.TransactTime
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	fields := []Field{
+		{Tag: TagClOrdID, Value: formatUint64(req.ClOrdID)},
+		{Tag: TagOrigClOrdID, Value: formatUint64(req.OrigClOrdID)},
+	}
+	if req.OrderID != "" {
+		fields = append(fields, Field{Tag: TagOrderID, Value: req.OrderID})
+	}
+	if req.Account != "" {
+		fields = append(fields, Field{Tag: TagAccount, Value: req.Account})
+	}
+	if req.Symbol != "" {
+		fields = append(fields, Field{Tag: TagSymbol, Value: req.Symbol})
+	}
+	if req.SecurityID != nil {
+		fields = append(fields,
+			Field{Tag: TagSecurityID, Value: formatUint32(*req.SecurityID)},
+			Field{Tag: TagSecurityIDSource, Value: "8"},
+		)
+	}
+	fields = append(fields,
+		Field{Tag: TagSide, Value: req.Side.FIXString()},
+		Field{Tag: TagTransactTime, Value: FormatUTCTimestamp(ts)},
+		Field{Tag: TagOrderQty, Value: formatUint64(req.OrderQty)},
+		Field{Tag: TagOrdType, Value: "2"},
+		Field{Tag: TagPrice, Value: req.Price},
+	)
+	if req.TimeInForce != "" {
+		fields = append(fields, Field{Tag: TagTimeInForce, Value: req.TimeInForce})
+	}
+	return c.Send(ctx, MsgOrderCancelReplaceRequest, fields)
+}
+
+// SecurityListRequest sends SecurityListRequest (35=x) with SecurityListRequestType=4.
+func (c *Client) SecurityListRequest(ctx context.Context, req SecurityListRequest) (uint64, error) {
+	fields := []Field{
+		{Tag: TagSecurityReqID, Value: req.SecurityReqID},
+		{Tag: TagSecurityListRequestType, Value: "4"},
+	}
+	if req.SubscriptionRequestType != "" {
+		fields = append(fields, Field{Tag: TagSubscriptionRequestType, Value: req.SubscriptionRequestType})
+	}
+	return c.Send(ctx, MsgSecurityListRequest, fields)
+}
+
+// AccountReportRequest sends Xynthex custom AccountReportRequest (35=U1).
+func (c *Client) AccountReportRequest(ctx context.Context, req AccountReportRequest) (uint64, error) {
+	fields := []Field{
+		{Tag: TagAccountReportReqID, Value: req.AccountReportReqID},
+		{Tag: TagFromAccountSeq, Value: formatUint64(req.FromAccountSeq)},
+	}
+	return c.Send(ctx, MsgAccountReportRequest, fields)
+}
+
+// Close closes the underlying connection.
+func (c *Client) Close() error {
+	if c == nil || c.conn == nil {
+		return nil
+	}
+	return c.conn.Close()
+}
