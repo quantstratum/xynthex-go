@@ -4,9 +4,12 @@ package fix
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 
@@ -166,5 +169,50 @@ func TestFIXClientLoopback(t *testing.T) {
 
 	if err := <-errCh; err != nil {
 		t.Fatalf("server goroutine error: %v", err)
+	}
+}
+
+func TestFIXLargeSecurityListFrame(t *testing.T) {
+	const count = 2500
+	fields := make([]Field, 0, 4+count*2)
+	fields = append(fields,
+		Field{Tag: TagSecurityReqID, Value: "SEC-BIG"},
+		Field{Tag: TagSecurityResponseID, Value: "RESP-1"},
+		Field{Tag: TagSecurityRequestResult, Value: "0"},
+		Field{Tag: TagNoRelatedSym, Value: strconv.Itoa(count)},
+	)
+	for i := 0; i < count; i++ {
+		fields = append(fields,
+			Field{Tag: TagSymbol, Value: fmt.Sprintf("XYZ-20261231-%05d-C", i)},
+			Field{Tag: TagSecurityID, Value: strconv.Itoa(i)},
+		)
+	}
+
+	frame, err := Encode(MsgSecurityList, 3, "XYNTHEX", "ACC7", time.Now().UTC(), fields)
+	if err != nil {
+		t.Fatalf("Encode large SecurityList: %v", err)
+	}
+	if len(frame) <= 64*1024 {
+		t.Fatalf("expected frame > 64 KiB, got %d bytes", len(frame))
+	}
+
+	readFrame, err := ReadFrame(bufio.NewReader(bytes.NewReader(frame)))
+	if err != nil {
+		t.Fatalf("ReadFrame large SecurityList: %v", err)
+	}
+	raw, err := Decode(readFrame)
+	if err != nil {
+		t.Fatalf("Decode large SecurityList: %v", err)
+	}
+	msg, err := ParseMessage(raw)
+	if err != nil {
+		t.Fatalf("ParseMessage large SecurityList: %v", err)
+	}
+	sl, ok := msg.(*SecurityListMessage)
+	if !ok {
+		t.Fatalf("expected *SecurityListMessage, got %T", msg)
+	}
+	if sl.SecurityReqID != "SEC-BIG" || len(sl.Securities) != count {
+		t.Fatalf("unexpected SecurityList: reqID=%q count=%d", sl.SecurityReqID, len(sl.Securities))
 	}
 }

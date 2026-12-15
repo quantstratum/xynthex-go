@@ -30,8 +30,8 @@ type StatusAnswer struct {
 	StartWall          *types.U64      `json:"startWall,omitempty"`
 	EndWall            *types.U64      `json:"endWall,omitempty"`
 	Previous           json.RawMessage `json:"previous,omitempty"`
-	VerifyMismatch     *bool           `json:"verifyMismatch,omitempty"`
-	VerifyUnverifiable *bool           `json:"verifyUnverifiable,omitempty"`
+	VerifyMismatch     *uint64         `json:"verifyMismatch,omitempty"`
+	VerifyUnverifiable *uint64         `json:"verifyUnverifiable,omitempty"`
 	WaitingFor         string          `json:"waitingFor,omitempty"`
 	WaitingOn          string          `json:"waitingOn,omitempty"`
 	History            json.RawMessage `json:"history,omitempty"`
@@ -49,8 +49,8 @@ type RunAnswer struct {
 	StartWall          *types.U64      `json:"startWall,omitempty"`
 	EndWall            *types.U64      `json:"endWall,omitempty"`
 	Previous           json.RawMessage `json:"previous,omitempty"`
-	VerifyMismatch     *bool           `json:"verifyMismatch,omitempty"`
-	VerifyUnverifiable *bool           `json:"verifyUnverifiable,omitempty"`
+	VerifyMismatch     *uint64         `json:"verifyMismatch,omitempty"`
+	VerifyUnverifiable *uint64         `json:"verifyUnverifiable,omitempty"`
 	WaitingFor         string          `json:"waitingFor,omitempty"`
 	WaitingOn          string          `json:"waitingOn,omitempty"`
 	CashDecimals       uint32          `json:"cashDecimals"`

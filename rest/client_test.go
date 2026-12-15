@@ -20,7 +20,7 @@ func TestRESTClientEndpoints(t *testing.T) {
 		_, _ = w.Write([]byte(`{"apiOrigin":"","fixEndpoint":"xynthex.quantstratum.com:9878","googleEnabled":true,"guestEnabled":true,"sbeMdEndpoint":"xynthex.quantstratum.com:9880","sbeOeEndpoint":"xynthex.quantstratum.com:9879"}`))
 	})
 	mux.HandleFunc("/api/v1/status", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"runId":"run-1","phase":"running","sealed":false,"k":"1.0"}`))
+		_, _ = w.Write([]byte(`{"runId":"run-1","phase":"running","sealed":false,"k":"1.0","verifyMismatch":0,"verifyUnverifiable":1}`))
 	})
 	mux.HandleFunc("/api/v1/openapi.json", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"openapi":"3.1.0"}`))
@@ -38,7 +38,7 @@ func TestRESTClientEndpoints(t *testing.T) {
 	}
 
 	mux.HandleFunc("/api/v1/run", requireAuth(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"runId":"run-1","phase":"running","sealed":false,"cashDecimals":6,"xyzQuantum":"0.001","lagNs":"100","lateCount":"0","feedSeq":"42","releaseT":"1000000"}`))
+		_, _ = w.Write([]byte(`{"runId":"run-1","phase":"running","sealed":false,"verifyMismatch":0,"verifyUnverifiable":2,"cashDecimals":6,"xyzQuantum":"0.001","lagNs":"100","lateCount":"0","feedSeq":"42","releaseT":"1000000"}`))
 	}))
 	mux.HandleFunc("/api/v1/instruments", requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("status") != "active" {
@@ -94,7 +94,7 @@ func TestRESTClientEndpoints(t *testing.T) {
 		t.Fatalf("AuthConfig failed: %+v err=%v", cfg, err)
 	}
 	st, err := c.Status(ctx)
-	if err != nil || st.RunID != "run-1" {
+	if err != nil || st.RunID != "run-1" || st.VerifyMismatch == nil || *st.VerifyMismatch != 0 || st.VerifyUnverifiable == nil || *st.VerifyUnverifiable != 1 {
 		t.Fatalf("Status failed: %+v err=%v", st, err)
 	}
 	oa, err := c.OpenAPI(ctx)
@@ -102,7 +102,7 @@ func TestRESTClientEndpoints(t *testing.T) {
 		t.Fatalf("OpenAPI failed: err=%v", err)
 	}
 	run, err := c.Run(ctx)
-	if err != nil || run.CashDecimals != 6 || run.XYZQuantum != "0.001" {
+	if err != nil || run.CashDecimals != 6 || run.XYZQuantum != "0.001" || run.VerifyMismatch == nil || *run.VerifyMismatch != 0 || run.VerifyUnverifiable == nil || *run.VerifyUnverifiable != 2 {
 		t.Fatalf("Run failed: %+v err=%v", run, err)
 	}
 	insts, err := c.Instruments(ctx, "active")

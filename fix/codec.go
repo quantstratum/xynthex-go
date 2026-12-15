@@ -20,7 +20,7 @@ const (
 	BeginString = "FIX.4.4"
 	SOH         = byte(0x01)
 
-	MaxMessageBytes = 64 * 1024
+	MaxMessageBytes = 4 * 1024 * 1024
 )
 
 // Standard and Xynthex-custom FIX 4.4 tags.
