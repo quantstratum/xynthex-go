@@ -16,7 +16,7 @@ import (
 
 // XynthexServerVersion is the target Xynthex server release that this client
 // version is built and verified against.
-const XynthexServerVersion = "1.1.4"
+const XynthexServerVersion = "1.2.1"
 
 // Default production endpoints for Xynthex gateways (all TLS).
 const (
@@ -367,10 +367,10 @@ func (d *Dec128) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ReasonCode is the unified S1 rejection reason code (0..33) across all Xynthex gateways.
+// ReasonCode is the unified S1 rejection reason code (0..34) across all Xynthex gateways.
 type ReasonCode uint16
 
-// Unified S1 reason codes (0..33).
+// Unified S1 reason codes (0..34).
 const (
 	ReasonUnknownInstrument       ReasonCode = 0
 	ReasonNotActive               ReasonCode = 1
@@ -406,9 +406,10 @@ const (
 	ReasonReduceOnly              ReasonCode = 31
 	ReasonPostOnlyWouldCross      ReasonCode = 32
 	ReasonReduceOnlyWouldIncrease ReasonCode = 33
+	ReasonUnknownPosition         ReasonCode = 34
 )
 
-var reasonNames = [34]string{
+var reasonNames = [35]string{
 	ReasonUnknownInstrument:       "UnknownInstrument",
 	ReasonNotActive:               "NotActive",
 	ReasonDuplicateClOrdID:        "DuplicateClOrdId",
@@ -443,6 +444,7 @@ var reasonNames = [34]string{
 	ReasonReduceOnly:              "ReduceOnly",
 	ReasonPostOnlyWouldCross:      "PostOnlyWouldCross",
 	ReasonReduceOnlyWouldIncrease: "ReduceOnlyWouldIncrease",
+	ReasonUnknownPosition:         "UnknownPosition",
 }
 
 // String returns the canonical S1 name for the reason code.
@@ -823,13 +825,22 @@ const (
 type APIError struct {
 	StatusCode int
 	Reason     string
+	Param      string
+	Detail     string
 	Body       string
 }
 
 // Error implements the error interface.
 func (e *APIError) Error() string {
 	if e.Reason != "" {
-		return fmt.Sprintf("xynthex api error (status %d): %s", e.StatusCode, e.Reason)
+		msg := fmt.Sprintf("xynthex api error (status %d): %s", e.StatusCode, e.Reason)
+		if e.Param != "" {
+			msg += fmt.Sprintf(" (param=%s)", e.Param)
+		}
+		if e.Detail != "" {
+			msg += fmt.Sprintf(": %s", e.Detail)
+		}
+		return msg
 	}
 	return fmt.Sprintf("xynthex api error (status %d): %s", e.StatusCode, e.Body)
 }

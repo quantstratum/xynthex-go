@@ -151,7 +151,10 @@ func TestDec128RoundTrip(t *testing.T) {
 }
 
 func TestReasonCodes(t *testing.T) {
-	for code := ReasonCode(0); code <= ReasonReduceOnlyWouldIncrease; code++ {
+	if XynthexServerVersion != "1.2.1" {
+		t.Fatalf("XynthexServerVersion = %q, want 1.2.1", XynthexServerVersion)
+	}
+	for code := ReasonCode(0); code <= ReasonUnknownPosition; code++ {
 		name := code.String()
 		parsed, ok := ParseReasonCode(name)
 		if !ok || parsed != code {
@@ -164,14 +167,25 @@ func TestReasonCodes(t *testing.T) {
 	if ReasonReduceOnlyWouldIncrease.String() != "ReduceOnlyWouldIncrease" {
 		t.Fatalf("unexpected ReasonReduceOnlyWouldIncrease name: %q", ReasonReduceOnlyWouldIncrease.String())
 	}
+	if ReasonUnknownPosition != 34 || ReasonUnknownPosition.String() != "UnknownPosition" {
+		t.Fatalf("unexpected ReasonUnknownPosition: %d / %q", ReasonUnknownPosition, ReasonUnknownPosition.String())
+	}
 	parsed, ok := ParseReasonCode("InvalidPrice:zero tick")
 	if !ok || parsed != ReasonInvalidPrice {
 		t.Fatalf("ParseReasonCode with detail failed: ok=%v parsed=%v", ok, parsed)
 	}
-	apiErr := &APIError{StatusCode: 403, Reason: "NotAuthorized:bad token"}
+	apiErr := &APIError{
+		StatusCode: 404,
+		Reason:     "UnknownPosition",
+		Param:      "positionId",
+		Detail:     "position not found",
+	}
 	rc, ok := apiErr.ReasonCode()
-	if !ok || rc != ReasonNotAuthorized {
+	if !ok || rc != ReasonUnknownPosition {
 		t.Fatalf("APIError.ReasonCode failed: ok=%v rc=%v", ok, rc)
+	}
+	if got := apiErr.Error(); got != "xynthex api error (status 404): UnknownPosition (param=positionId): position not found" {
+		t.Fatalf("unexpected APIError.Error(): %q", got)
 	}
 }
 

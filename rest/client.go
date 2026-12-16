@@ -82,6 +82,8 @@ func NewClient(opts ...Option) *Client {
 
 type apiErrorBody struct {
 	Reason string `json:"reason"`
+	Param  string `json:"param,omitempty"`
+	Detail string `json:"detail,omitempty"`
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, query url.Values, auth bool, reqBody any, out any) error {
@@ -130,6 +132,8 @@ func (c *Client) doJSON(ctx context.Context, method, path string, query url.Valu
 		return &types.APIError{
 			StatusCode: resp.StatusCode,
 			Reason:     eb.Reason,
+			Param:      eb.Param,
+			Detail:     eb.Detail,
 			Body:       string(body),
 		}
 	}
@@ -453,9 +457,76 @@ func (c *Client) Fills(ctx context.Context, query *FillsQuery) (*FillsAnswer, er
 		if query.Limit != nil {
 			q.Set("limit", strconv.FormatUint(uint64(*query.Limit), 10))
 		}
+		if query.ADL != nil {
+			q.Set("adl", strconv.FormatBool(*query.ADL))
+		}
 	}
 	var out FillsAnswer
 	if err := c.getJSON(ctx, "/api/v1/fills", q, true, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Account fetches the authenticated account summary, collateral totals, liquidation status,
+// and settled expiry rows (GET /api/v1/account).
+func (c *Client) Account(ctx context.Context) (*AccountAnswer, error) {
+	var out AccountAnswer
+	if err := c.getJSON(ctx, "/api/v1/account", nil, true, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Positions lists open positions for the authenticated account with optional filters,
+// pagination, and Greeks (GET /api/v1/positions).
+func (c *Client) Positions(ctx context.Context, params *PositionsParams) (*PositionsAnswer, error) {
+	q := url.Values{}
+	if params != nil {
+		if params.Instrument != nil {
+			q.Set("instrument", strconv.FormatUint(uint64(*params.Instrument), 10))
+		}
+		if params.Underlying != "" {
+			q.Set("underlying", params.Underlying)
+		}
+		if params.Kind != "" {
+			q.Set("kind", params.Kind)
+		}
+		for _, id := range params.PositionIDs {
+			if id != "" {
+				q.Add("positionId", id)
+			}
+		}
+		if params.IDs != "" {
+			q.Set("ids", params.IDs)
+		}
+		if params.Limit != nil {
+			q.Set("limit", strconv.FormatUint(uint64(*params.Limit), 10))
+		}
+		if params.Cursor != "" {
+			q.Set("cursor", params.Cursor)
+		}
+		if params.IncludeGreeks != nil {
+			q.Set("includeGreeks", strconv.FormatBool(*params.IncludeGreeks))
+		}
+	}
+	var out PositionsAnswer
+	if err := c.getJSON(ctx, "/api/v1/positions", q, true, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Position fetches a single open position by positionId with optional Greeks
+// (GET /api/v1/positions/{positionId}).
+func (c *Client) Position(ctx context.Context, positionID string, includeGreeks *bool) (*PositionAnswer, error) {
+	q := url.Values{}
+	if includeGreeks != nil {
+		q.Set("includeGreeks", strconv.FormatBool(*includeGreeks))
+	}
+	path := "/api/v1/positions/" + url.PathEscape(positionID)
+	var out PositionAnswer
+	if err := c.getJSON(ctx, path, q, true, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

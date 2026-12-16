@@ -217,3 +217,32 @@ func TestWSNewOrderOmitsDefaultFlags(t *testing.T) {
 		t.Fatalf("expected postOnly/reduceOnly omitted when false, got %s", s)
 	}
 }
+
+func TestWSCollateralPositionsDecode(t *testing.T) {
+	colRaw := `{"type":"collateral","account":7,"cash":"5000000","positions":[{"positionId":"pos-1","instrument":3,"lots":"-5","basis":"50000","realised":"1000","fees":"-50","funding":"0","entryPrice":"100.00","mark":"99.50","upnl":"250"}]}`
+	msg, err := DecodeServerMessage([]byte(colRaw))
+	if err != nil {
+		t.Fatalf("DecodeServerMessage(collateral): %v", err)
+	}
+	col, ok := msg.(*CollateralMsg)
+	if !ok {
+		t.Fatalf("expected *CollateralMsg, got %T", msg)
+	}
+	if len(col.Positions) != 1 || col.Positions[0].PositionID != "pos-1" || col.Positions[0].Lots != -5 ||
+		col.Positions[0].Mark == nil || *col.Positions[0].Mark != "99.50" || col.Positions[0].IM != nil {
+		t.Fatalf("unexpected CollateralMsg.Positions: %+v", col.Positions)
+	}
+
+	snapRaw := `{"type":"accountSnapshot","account":7,"collateral":{"cash":"5000000","positions":[{"positionId":"pos-2","instrument":1,"lots":"10","basis":"100000","realised":"0","fees":"0","funding":"0"}]}}`
+	snapMsg, err := DecodeServerMessage([]byte(snapRaw))
+	if err != nil {
+		t.Fatalf("DecodeServerMessage(accountSnapshot): %v", err)
+	}
+	snap, ok := snapMsg.(*AccountSnapshotMsg)
+	if !ok {
+		t.Fatalf("expected *AccountSnapshotMsg, got %T", snapMsg)
+	}
+	if snap.Collateral == nil || len(snap.Collateral.Positions) != 1 || snap.Collateral.Positions[0].PositionID != "pos-2" {
+		t.Fatalf("unexpected AccountSnapshotMsg.Collateral: %+v", snap.Collateral)
+	}
+}

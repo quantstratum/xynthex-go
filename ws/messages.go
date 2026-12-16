@@ -615,14 +615,15 @@ func (m *LiquidationStatusMsg) MessageType() string { return "liquidationStatus"
 
 // AccountSnapshotMsg delivers an account collateral and margin snapshot.
 type AccountSnapshotMsg struct {
-	Type    string          `json:"type"`
-	Account uint32          `json:"account"`
-	Cash    types.Int128    `json:"cash,omitempty"`
-	Base    types.Int128    `json:"base,omitempty"`
-	Equity  types.Int128    `json:"equity,omitempty"`
-	IM      types.Int128    `json:"im,omitempty"`
-	MM      types.Int128    `json:"mm,omitempty"`
-	Raw     json.RawMessage `json:"-"`
+	Type       string          `json:"type"`
+	Account    uint32          `json:"account"`
+	Cash       types.Int128    `json:"cash,omitempty"`
+	Base       types.Int128    `json:"base,omitempty"`
+	Equity     types.Int128    `json:"equity,omitempty"`
+	IM         types.Int128    `json:"im,omitempty"`
+	MM         types.Int128    `json:"mm,omitempty"`
+	Collateral *CollateralMsg  `json:"collateral,omitempty"`
+	Raw        json.RawMessage `json:"-"`
 }
 
 func (m *AccountSnapshotMsg) MessageType() string { return "accountSnapshot" }
@@ -673,10 +674,11 @@ func (m *SettledMsg) MessageType() string { return "settled" }
 
 // CollateralMsg delivers a collateral balance update.
 type CollateralMsg struct {
-	Type    string       `json:"type"`
-	Account uint32       `json:"account,omitempty"`
-	Cash    types.Int128 `json:"cash"`
-	Base    types.Int128 `json:"base,omitempty"`
+	Type      string              `json:"type"`
+	Account   uint32              `json:"account,omitempty"`
+	Cash      types.Int128        `json:"cash"`
+	Base      types.Int128        `json:"base,omitempty"`
+	Positions []rest.PositionView `json:"positions,omitempty"`
 }
 
 func (m *CollateralMsg) MessageType() string { return "collateral" }

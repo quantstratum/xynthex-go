@@ -391,3 +391,157 @@ func TestRESTOrderEntryTriggersFillsAndSession(t *testing.T) {
 		t.Fatalf("expected 403 MissingScope APIError, got %v", err)
 	}
 }
+
+func TestRESTAccountPositionsFillsADLAndErrorDetail(t *testing.T) {
+	const testToken = "test-v121-token"
+	mux := http.NewServeMux()
+
+	requireAuth := func(h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer "+testToken {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"reason":"NotAuthorized"}`))
+				return
+			}
+			h(w, r)
+		}
+	}
+
+	mux.HandleFunc("/api/v1/account", requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{
+			"seq":"120",
+			"t":"1700000000",
+			"positionCount":2,
+			"collateral":{"seq":"119","t":"1699999999","cash":"5000000","xyz":"1000","equity":"5250000","collateral":"5100000","im":"300000","mm":"150000"},
+			"liquidation":{"state":"ended","outcome":"recovered","seq":"100","t":"1699999000"},
+			"settled":[{"seq":"90","t":"1699998000","instrument":4,"lots":"-10","price":"102.50","cash":"250000"}]
+		}`))
+	}))
+
+	mux.HandleFunc("/api/v1/positions", requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("instrument") != "3" || q.Get("underlying") != "XYZ" || q.Get("kind") != "option" ||
+			q.Get("ids") != "pos-a,pos-b" || q.Get("limit") != "25" || q.Get("cursor") != "cur-1" ||
+			q.Get("includeGreeks") != "true" {
+			t.Errorf("unexpected positions query: %s", r.URL.RawQuery)
+		}
+		pids := q["positionId"]
+		if len(pids) != 2 || pids[0] != "pos-1" || pids[1] != "pos-2" {
+			t.Errorf("unexpected positionId query params: %v", pids)
+		}
+		_, _ = w.Write([]byte(`{
+			"seq":"121",
+			"t":"1700000001",
+			"positions":[{
+				"positionId":"pos-1",
+				"instrument":3,
+				"lots":"10",
+				"basis":"100000",
+				"realised":"5000",
+				"fees":"-200",
+				"funding":"100",
+				"entryPrice":"10.00",
+				"mark":"11.25",
+				"upnl":"12500",
+				"im":"20000",
+				"mm":"10000",
+				"greeks":{
+					"forward":"100.50",
+					"iv":"0.65",
+					"unit":{"delta":"0.52","gamma":"0.015","vega":"0.12","theta":"-0.04"},
+					"position":{"delta":"5.20","gamma":"0.150","vega":"1.20","theta":"-0.40"}
+				}
+			}],
+			"next":"cur-2",
+			"missing":["pos-2"],
+			"greeks":[{"underlying":"XYZ","delta":"5.20","gamma":"0.150","vega":"1.20","theta":"-0.40"}]
+		}`))
+	}))
+
+	mux.HandleFunc("/api/v1/positions/pos-1", requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("includeGreeks") != "false" {
+			t.Errorf("expected includeGreeks=false, got %q", r.URL.Query().Get("includeGreeks"))
+		}
+		_, _ = w.Write([]byte(`{
+			"seq":"122",
+			"t":"1700000002",
+			"position":{"positionId":"pos-1","instrument":3,"lots":"10","basis":"100000","realised":"5000","fees":"-200","funding":"100"}
+		}`))
+	}))
+
+	mux.HandleFunc("/api/v1/positions/missing-pos", requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"reason":"UnknownPosition","param":"positionId","detail":"no open position"}`))
+	}))
+
+	mux.HandleFunc("/api/v1/fills", requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("adl") != "true" {
+			t.Errorf("expected adl=true, got %q", r.URL.Query().Get("adl"))
+		}
+		_, _ = w.Write([]byte(`{"fills":[{"tradeId":"99"}],"through":"30","latest":"30"}`))
+	}))
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	ctx := context.Background()
+	c := NewClient(WithBaseURL(srv.URL), WithToken(testToken), WithHTTPClient(srv.Client()))
+
+	acct, err := c.Account(ctx)
+	if err != nil {
+		t.Fatalf("Account failed: %v", err)
+	}
+	if acct.PositionCount != 2 || acct.Collateral == nil || acct.Collateral.Equity.String() != "5250000" ||
+		acct.Liquidation == nil || acct.Liquidation.Outcome != "recovered" || len(acct.Settled) != 1 || acct.Settled[0].Lots != -10 {
+		t.Fatalf("unexpected AccountAnswer: %+v", acct)
+	}
+
+	inst := uint32(3)
+	lim := uint32(25)
+	incTrue := true
+	posList, err := c.Positions(ctx, &PositionsParams{
+		Instrument:    &inst,
+		Underlying:    "XYZ",
+		Kind:          "option",
+		PositionIDs:   []string{"pos-1", "pos-2"},
+		IDs:           "pos-a,pos-b",
+		Limit:         &lim,
+		Cursor:        "cur-1",
+		IncludeGreeks: &incTrue,
+	})
+	if err != nil {
+		t.Fatalf("Positions failed: %v", err)
+	}
+	if len(posList.Positions) != 1 || posList.Next == nil || *posList.Next != "cur-2" ||
+		len(posList.Missing) != 1 || posList.Missing[0] != "pos-2" ||
+		len(posList.Greeks) != 1 || posList.Greeks[0].Underlying != "XYZ" {
+		t.Fatalf("unexpected PositionsAnswer: %+v", posList)
+	}
+	p := posList.Positions[0]
+	if p.PositionID != "pos-1" || p.Greeks == nil || p.Greeks.IV == nil || *p.Greeks.IV != "0.65" || p.Greeks.Position.Delta != "5.20" {
+		t.Fatalf("unexpected PositionView: %+v", p)
+	}
+
+	incFalse := false
+	single, err := c.Position(ctx, "pos-1", &incFalse)
+	if err != nil || single.Position.PositionID != "pos-1" || single.Position.Lots != 10 {
+		t.Fatalf("Position failed: %+v err=%v", single, err)
+	}
+
+	_, err = c.Position(ctx, "missing-pos", nil)
+	var apiErr *types.APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("expected *types.APIError, got %T: %v", err, err)
+	}
+	rc, ok := apiErr.ReasonCode()
+	if apiErr.StatusCode != http.StatusNotFound || !ok || rc != types.ReasonUnknownPosition ||
+		apiErr.Param != "positionId" || apiErr.Detail != "no open position" {
+		t.Fatalf("unexpected APIError: %+v", apiErr)
+	}
+
+	adl := true
+	fills, err := c.Fills(ctx, &FillsQuery{ADL: &adl})
+	if err != nil || len(fills.Fills) != 1 || fills.Through != 30 {
+		t.Fatalf("Fills(adl=true) failed: %+v err=%v", fills, err)
+	}
+}

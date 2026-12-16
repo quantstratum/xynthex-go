@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Go Reference](https://pkg.go.dev/badge/github.com/quantstratum/xynthex-go.svg)](https://pkg.go.dev/github.com/quantstratum/xynthex-go)
 [![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-go)](https://github.com/quantstratum/xynthex-go/releases)
-[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.1.4-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.1.4)
+[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.1-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.1)
 [![Go](https://img.shields.io/badge/go-1.27%2B-00ADD8.svg)](./go.mod)
 [![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-go.svg)](https://github.com/quantstratum/xynthex-go/stargazers)
 [![Issues](https://img.shields.io/github/issues/quantstratum/xynthex-go.svg)](https://github.com/quantstratum/xynthex-go/issues)
@@ -22,14 +22,15 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 | `xynthex-go` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
 |---|---|---|---|---|
+| `v0.3.x` | `1.2.1` | `1.2.1` (23 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `v0.2.x` | `1.1.4` | `1.1.4` (20 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `v0.1.x` | `1.0.12` to `1.0.13` | `1.0.12` (14 paths) | `22617` v3 / FIXP `2748` v0 | `FIX.4.4` |
 
 ## Key Features
 
-- **Complete Coverage of All Five TLS Gateways (Xynthex v1.1.4)**:
-  - **REST (`rest`)**: Typed client for public endpoint discovery (`/auth/config`), venue status, OpenAPI 3.1.0 schema, instruments, L2 books, trades, OHLCV candles, index series, marks, funding, account equity, REST order entry (`GET`/`POST`/`PUT`/`DELETE /api/v1/orders`, `/api/v1/client-orders`), mass cancel, trigger placement/cancellation, fills, and session management.
-  - **WebSocket (`ws`)**: Full-duplex JSON streaming for L2 snapshots/deltas, trades, reference feeds, definitions, account state, order entry (including `postOnly` and `reduceOnly`), mass cancel (`massCancel`, `massCancelReport`, `massCancelRejected`), conditional triggers, and execution report replay.
+- **Complete Coverage of All Five TLS Gateways (Xynthex v1.2.1)**:
+  - **REST (`rest`)**: Typed client for public endpoint discovery (`/auth/config`), venue status, OpenAPI 3.1.0 schema, instruments, L2 books, trades, OHLCV candles, index series, marks, funding, account summary (`Account` via `GET /api/v1/account`), open positions and option Greeks (`Positions` via `GET /api/v1/positions`, `Position` via `GET /api/v1/positions/{positionId}`), account equity, REST order entry (`GET`/`POST`/`PUT`/`DELETE /api/v1/orders`, `/api/v1/client-orders`), mass cancel, trigger placement/cancellation, fills (including `FillsQuery.ADL` / `adl` filtering), and session management.
+  - **WebSocket (`ws`)**: Full-duplex JSON streaming for L2 snapshots/deltas, trades, reference feeds, definitions, account state (including per-position snapshots in `collateral` and `accountSnapshot.collateral`), order entry (including `postOnly` and `reduceOnly`), mass cancel (`massCancel`, `massCancelReport`, `massCancelRejected`), conditional triggers, and execution report replay.
   - **FIX 4.4 (`fix`)**: Wire-exact `SOH` (`0x01`) codec with BodyLength (`9`) and CheckSum (`10`) validation, dynamic `SenderCompID` (`ACC<account_id>`), session lifecycle (`A`, `5`, `0`, `1`), orders (`D`, `F`, `G`) with `ExecInst (18)` (`6`, `E`, `6 E`) and `OcoGroup (20021)`, mass cancel (`q`, `r`), security list (`x`), and account report replay (`U1`).
   - **SBE Market Data (`sbe.MdClient`)**: Low-latency binary market data over 4-byte little-endian length framing and SBE 1.0 (schema `22617` v4, templates `1..24`).
   - **SBE Order Entry / FIXP (`sbe.OeClient`)**: Binary order entry, mass cancel, and trigger management over 6-byte big-endian SOFH (`0xEB50`), FIXP session layer (schema `2748` v0), and SBE 1.0 application templates (`100..130`, schema `22617` v4).
@@ -41,8 +42,8 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
   - Only `ws` depends on a single external module (`github.com/coder/websocket`).
 - **`context.Context` Everywhere**:
   - Every network dial, handshake, HTTP request, and framed read/write honors `context.Context` cancellation and deadlines.
-- **Unified S1 Reason Codes (`0..33`)**:
-  - Consistent rejection taxonomy across REST (`*types.APIError`), WebSocket (`ErrorMsg` / reject frames), FIX 4.4, SBE-MD (`MdLogonReject`, `SubscribeReject`), and SBE-OE (`OrderRejected`, `CancelRejected`, `ReplaceRejected`, `EdgeReject`, `TriggerRejected`, `MassCancelReport`) via `types.ReasonCode` and `types.ParseReasonCode`, including `PostOnlyWouldCross (32)` and `ReduceOnlyWouldIncrease (33)`.
+- **Unified S1 Reason Codes (`0..34`)**:
+  - Consistent rejection taxonomy across REST (`*types.APIError`, including optional `Param` and `Detail` fields), WebSocket (`ErrorMsg` / reject frames), FIX 4.4, SBE-MD (`MdLogonReject`, `SubscribeReject`), and SBE-OE (`OrderRejected`, `CancelRejected`, `ReplaceRejected`, `EdgeReject`, `TriggerRejected`, `MassCancelReport`) via `types.ReasonCode` and `types.ParseReasonCode`, including `PostOnlyWouldCross (32)`, `ReduceOnlyWouldIncrease (33)`, and `ReasonUnknownPosition (34)`.
 - **Race-Tested and Concurrency-Safe**:
   - Guarded read/write paths on stateful session clients, verified under `go test -race -count=1 ./...` on both Linux and macOS CI.
 
@@ -56,7 +57,7 @@ flowchart LR
     App --> SBEOE["sbe.OeClient\nSOFH + FIXP + SBE over TLS :9879"]
     App --> SBEMD["sbe.MdClient\n4B LE + SBE over TLS :9880"]
 
-    REST --> Types["types\nU64, I64, Uint128, Int128, Dec128,\nReasonCode (0..33), Enums"]
+    REST --> Types["types\nU64, I64, Uint128, Int128, Dec128,\nReasonCode (0..34), Enums"]
     WS --> Types
     FIX --> Types
     SBEOE --> Types
@@ -73,8 +74,8 @@ flowchart LR
 
 | Package | Import Path | Role | External Dependencies |
 |---|---|---|---|
-| `types` | `github.com/quantstratum/xynthex-go/types` | Exact numeric primitives (`U64`, `I64`, `Uint128`, `Int128`, `Dec128`), S1 reason codes (`0..33`), protocol enums, `APIError`, and default TLS endpoints | None (stdlib only) |
-| `rest` | `github.com/quantstratum/xynthex-go/rest` | Concurrency-safe HTTPS REST client for `/auth/config` and all `/api/v1/*` market-data, order-entry, trigger, fill, and session endpoints | None (stdlib only) |
+| `types` | `github.com/quantstratum/xynthex-go/types` | Exact numeric primitives (`U64`, `I64`, `Uint128`, `Int128`, `Dec128`), S1 reason codes (`0..34`), protocol enums, `APIError`, and default TLS endpoints | None (stdlib only) |
+| `rest` | `github.com/quantstratum/xynthex-go/rest` | Concurrency-safe HTTPS REST client for `/auth/config` and all `/api/v1/*` market-data, account/positions, order-entry, trigger, fill (`adl`), and session endpoints | None (stdlib only) |
 | `ws` | `github.com/quantstratum/xynthex-go/ws` | Typed WebSocket client covering `Hello`/`Welcome` handshake, market-data subscriptions, order entry, mass cancel, triggers, and replay | `github.com/coder/websocket` |
 | `fix` | `github.com/quantstratum/xynthex-go/fix` | FIX 4.4 `SOH` wire codec, checksum and length validation, typed message parser, and TLS TCP order-entry client (including `q`/`r` mass cancel and `20021` OCO) | None (stdlib only) |
 | `sbe` | `github.com/quantstratum/xynthex-go/sbe` | SOFH and 4B-LE framing, FIXP (`2748` v0) session codec, SBE-MD (`1..24`) and SBE-OE (`100..130`) codecs (`22617` v4), and TLS clients | None (stdlib only) |
@@ -111,7 +112,7 @@ Handshake responses across every gateway (`rest.RunAnswer`, `ws.WelcomeMsg`, `fi
 Requires **Go 1.27** or newer (matching [`go.mod`](./go.mod)):
 
 ```sh
-go get github.com/quantstratum/xynthex-go@v0.2.0
+go get github.com/quantstratum/xynthex-go@v0.3.0
 ```
 
 ## Quick Start
@@ -158,6 +159,34 @@ func main() {
 		log.Fatal(err)
 	}
 	fmt.Printf("active instruments: %d\n", len(instruments.Instruments))
+
+	acct, err := client.Account(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("account positions=%d\n", acct.PositionCount)
+
+	includeGreeks := true
+	posList, err := client.Positions(ctx, &rest.PositionsParams{IncludeGreeks: &includeGreeks})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("fetched %d positions\n", len(posList.Positions))
+
+	if len(posList.Positions) > 0 {
+		pos, err := client.Position(ctx, posList.Positions[0].PositionID, &includeGreeks)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("position %s lots=%s\n", pos.Position.PositionID, pos.Position.Lots)
+	}
+
+	adlOnly := true
+	fills, err := client.Fills(ctx, &rest.FillsQuery{ADL: &adlOnly})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("adl fills: %d\n", len(fills.Fills))
 
 	px := types.Uint128FromUint64(10000)
 	ans, err := client.PlaceOrder(ctx, rest.NewOrderBody{

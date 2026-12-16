@@ -455,6 +455,7 @@ type PlaceTriggerBody struct {
 type FillsQuery struct {
 	From  *uint64
 	Limit *uint32
+	ADL   *bool
 }
 
 // FillsAnswer is returned by GET /api/v1/fills.
@@ -470,4 +471,115 @@ type SessionAnswer struct {
 	Session *uint32 `json:"session"`
 	Cod     *string `json:"cod"`
 	Closed  *bool   `json:"closed,omitempty"`
+}
+
+// CollateralTotals holds account-level collateral and margin totals.
+type CollateralTotals struct {
+	Seq        types.U64    `json:"seq"`
+	T          types.U64    `json:"t"`
+	Cash       types.Int128 `json:"cash"`
+	XYZ        types.Int128 `json:"xyz"`
+	Equity     types.Int128 `json:"equity"`
+	Collateral types.Int128 `json:"collateral"`
+	IM         types.Int128 `json:"im"`
+	MM         types.Int128 `json:"mm"`
+}
+
+// Liquidation describes the latest account liquidation state.
+type Liquidation struct {
+	State   string    `json:"state"`
+	Outcome string    `json:"outcome"`
+	Seq     types.U64 `json:"seq"`
+	T       types.U64 `json:"t"`
+}
+
+// SettledRow describes a settled expiry position row for the account.
+type SettledRow struct {
+	Seq        types.U64    `json:"seq"`
+	T          types.U64    `json:"t"`
+	Instrument uint32       `json:"instrument"`
+	Lots       types.I64    `json:"lots"`
+	Price      string       `json:"price"`
+	Cash       types.Int128 `json:"cash"`
+}
+
+// Greeks holds first- and second-order option sensitivities as exact decimal strings.
+type Greeks struct {
+	Delta string `json:"delta"`
+	Gamma string `json:"gamma"`
+	Vega  string `json:"vega"`
+	Theta string `json:"theta"`
+}
+
+// PositionGreeks holds option pricing and sensitivity data for a position.
+type PositionGreeks struct {
+	Forward  string  `json:"forward"`
+	IV       *string `json:"iv,omitempty"`
+	Unit     Greeks  `json:"unit"`
+	Position Greeks  `json:"position"`
+}
+
+// UnderlyingGreeks holds aggregated Greeks for one underlying asset.
+type UnderlyingGreeks struct {
+	Underlying string `json:"underlying"`
+	Delta      string `json:"delta"`
+	Gamma      string `json:"gamma"`
+	Vega       string `json:"vega"`
+	Theta      string `json:"theta"`
+}
+
+// PositionView represents a single open account position with optional mark, margin, and Greeks.
+type PositionView struct {
+	PositionID string          `json:"positionId"`
+	Instrument uint32          `json:"instrument"`
+	Lots       types.I64       `json:"lots"`
+	Basis      types.Int128    `json:"basis"`
+	Realised   types.Int128    `json:"realised"`
+	Fees       types.Int128    `json:"fees"`
+	Funding    types.Int128    `json:"funding"`
+	EntryPrice *string         `json:"entryPrice,omitempty"`
+	Mark       *string         `json:"mark,omitempty"`
+	UPnL       *types.Int128   `json:"upnl,omitempty"`
+	IM         *types.Int128   `json:"im,omitempty"`
+	MM         *types.Int128   `json:"mm,omitempty"`
+	Greeks     *PositionGreeks `json:"greeks,omitempty"`
+}
+
+// AccountAnswer is returned by GET /api/v1/account.
+type AccountAnswer struct {
+	Seq           types.U64         `json:"seq"`
+	T             types.U64         `json:"t"`
+	PositionCount uint64            `json:"positionCount"`
+	Collateral    *CollateralTotals `json:"collateral"`
+	Liquidation   *Liquidation      `json:"liquidation"`
+	Settled       []SettledRow      `json:"settled"`
+}
+
+// PositionsParams carries optional query parameters for GET /api/v1/positions.
+type PositionsParams struct {
+	Instrument    *uint32
+	Underlying    string
+	Kind          string
+	PositionIDs   []string
+	IDs           string
+	Limit         *uint32
+	Cursor        string
+	IncludeGreeks *bool
+}
+
+// PositionsAnswer is returned by GET /api/v1/positions.
+type PositionsAnswer struct {
+	Seq       types.U64          `json:"seq"`
+	T         types.U64          `json:"t"`
+	Positions []PositionView     `json:"positions"`
+	Next      *string            `json:"next"`
+	Missing   []string           `json:"missing,omitempty"`
+	Greeks    []UnderlyingGreeks `json:"greeks,omitempty"`
+}
+
+// PositionAnswer is returned by GET /api/v1/positions/{positionId}.
+type PositionAnswer struct {
+	Seq      types.U64    `json:"seq"`
+	T        types.U64    `json:"t"`
+	Position PositionView `json:"position"`
 }
