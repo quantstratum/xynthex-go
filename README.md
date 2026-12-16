@@ -3,6 +3,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Go Reference](https://pkg.go.dev/badge/github.com/quantstratum/xynthex-go.svg)](https://pkg.go.dev/github.com/quantstratum/xynthex-go)
 [![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-go)](https://github.com/quantstratum/xynthex-go/releases)
+[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.1.4-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.1.4)
 [![Go](https://img.shields.io/badge/go-1.27%2B-00ADD8.svg)](./go.mod)
 [![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-go.svg)](https://github.com/quantstratum/xynthex-go/stargazers)
 [![Issues](https://img.shields.io/github/issues/quantstratum/xynthex-go.svg)](https://github.com/quantstratum/xynthex-go/issues)
@@ -14,6 +15,15 @@
 Official Go client library for the **Xynthex** deterministic multi-instrument exchange and live trading laboratory.
 
 `xynthex-go` provides wire-accurate, zero-float, context-aware Go clients for all five TLS gateways exposed by Xynthex: **REST**, **WebSocket**, **FIX 4.4**, **SBE Market Data**, and **SBE Order Entry (FIXP)**. Built with a standard-library-first architecture and exact 64-bit and 128-bit numeric primitives, it is designed for market makers, cross-product arbitrageurs, risk engines, and quantitative research systems trading across Xynthex's spot, dated futures, perpetual swap, and European option chain books.
+
+## Server Compatibility
+
+The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VERSION) and exposed via `types.XynthexServerVersion`.
+
+| `xynthex-go` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
+|---|---|---|---|---|
+| `v0.2.x` | `1.1.4` | `1.1.4` (20 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
+| `v0.1.x` | `1.0.12` to `1.0.13` | `1.0.12` (14 paths) | `22617` v3 / FIXP `2748` v0 | `FIX.4.4` |
 
 ## Key Features
 

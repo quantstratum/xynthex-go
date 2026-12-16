@@ -14,6 +14,10 @@ import (
 	"strings"
 )
 
+// XynthexServerVersion is the target Xynthex server release that this client
+// version is built and verified against.
+const XynthexServerVersion = "1.1.4"
+
 // Default production endpoints for Xynthex gateways (all TLS).
 const (
 	DefaultRESTBaseURL = "https://xynthex.quantstratum.com"
