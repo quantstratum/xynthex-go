@@ -203,17 +203,18 @@ func TestSBEOEAllTemplatesRoundTripAndBlockLengths(t *testing.T) {
 		wantBlk  uint16
 	}{
 		{"Credentials", &Credentials{Account: 7, Cod: types.CodOn, Secret: "api-key"}, 100, 5},
-		{"NewOrder", &NewOrder{ClOrdID: 1001, Instrument: 1, Side: types.SideBuy, Qty: 10, OrdType: types.OrdTypeLimit, Price: types.Uint128FromUint64(10000), Tif: types.TifGTC}, 101, 39},
+		{"NewOrder", &NewOrder{ClOrdID: 1001, Instrument: 1, Side: types.SideBuy, Qty: 10, OrdType: types.OrdTypeLimit, Price: types.Uint128FromUint64(10000), Tif: types.TifGTC, ExecInst: types.ExecInstPostOnly | types.ExecInstReduceOnly}, 101, 40},
 		{"CancelOrder", &CancelOrder{By: types.CancelByOrderID, OrderID: 100, ClOrdID: 0}, 102, 17},
 		{"ReplaceOrder", &ReplaceOrder{By: types.CancelByClOrdID, OrderID: 0, ClOrdID: 1001, Price: types.Uint128FromUint64(10050), Qty: 15}, 103, 41},
 		{"ReportReplayRequest", &ReportReplayRequest{From: 1}, 104, 8},
 		{"PlaceTrigger", &PlaceTrigger{ClOrdID: 2001, Instrument: 1, Side: types.SideSell, Qty: 5, Source: types.TriggerSourceMark, Op: types.TriggerOpAtOrBelow, Level: types.Uint128FromUint64(9900), OrdType: types.OrdTypeMarket, Price: types.Uint128{}, Tif: types.TifIOC, ReduceOnly: true, OCO: 0}, 105, 66},
 		{"CancelTrigger", &CancelTrigger{ClOrdID: 2001}, 106, 8},
+		{"MassCancel", &MassCancel{Scope: types.MassCancelScopeInstrument, Instrument: 1, Side: types.MassCancelSideBuy, Triggers: true}, 107, 7},
 		{"SessionInfo", &SessionInfo{Session: 5, Account: 7, Cod: types.CodOn, CashDecimals: 6, XYZQuantum: dec001}, 110, 30},
 		{"OrderAccepted", &OrderAccepted{OrderHeader: ord, ReqRef: 1, ReqSession: 5, Limit: types.Uint128FromUint64(10000)}, 111, 115},
 		{"OrderRejected", &OrderRejected{OrderHeader: ord, ReqRef: 2, ReqSession: 5, Reason: types.ReasonInsufficientCollateral, SubCode: 3, Text: "margin"}, 112, 103},
 		{"Fill", &Fill{OrderHeader: ord, TradeID: 77, Liquidity: 1, Price: types.Uint128FromUint64(10000), Qty: 5, Fee: types.Int128FromInt64(250)}, 113, 136},
-		{"OrderDone", &OrderDone{OrderHeader: ord, Terminal: 1, CancelReason: 0}, 114, 89},
+		{"OrderDone", &OrderDone{OrderHeader: ord, Terminal: 1, CancelReason: uint8(types.CancelReasonReduceOnly)}, 114, 89},
 		{"OrderReplaced", &OrderReplaced{OrderHeader: ord, ReqRef: 3, ReqSession: 5, Price: types.Uint128FromUint64(10050), Qty: 15}, 115, 123},
 		{"ReplaceRejected", &ReplaceRejected{OrderHeader: ord, ReqRef: 4, ReqSession: 5, Reason: types.ReasonPriceBand, SubCode: 0}, 116, 103},
 		{"CancelRejected", &CancelRejected{OrderHeader: ord, ReqRef: 5, ReqSession: 5, Reason: types.ReasonUnknownOrder}, 117, 101},
@@ -229,6 +230,7 @@ func TestSBEOEAllTemplatesRoundTripAndBlockLengths(t *testing.T) {
 		{"TriggerFired", &TriggerFired{ReportHeader: rpt, TriggerID: 300, ClOrdID: 2001, Qty: 5}, 127, 57},
 		{"TriggerCancelled", &TriggerCancelled{ReportHeader: rpt, ReqRef: 9, ReqSession: 5, TriggerID: 300, Reason: 1}, 128, 54},
 		{"TriggerDeferred", &TriggerDeferred{ReportHeader: rpt, TriggerID: 300}, 129, 41},
+		{"MassCancelReport", &MassCancelReport{ReportHeader: rpt, ReqRef: 10, ReqSession: 5, Scope: types.MassCancelScopeInstrument, Instrument: 1, Side: types.MassCancelSideBoth, Triggers: true, Outcome: types.MassCancelOutcomeApplied, Orders: 4, TriggersCancelled: 2, Reason: 0}, 130, 63},
 	}
 
 	for _, tc := range cases {
@@ -409,6 +411,38 @@ func TestMdClientAndOeClientLoopback(t *testing.T) {
 			Limit:       types.Uint128FromUint64(10000),
 		}).Encode()
 		f, _ = EncodeSOFH(acc)
+		if _, err := oeServerConn.Write(f); err != nil {
+			oeErrCh <- err
+			return
+		}
+		// Read MassCancel
+		p, err = ReadSOFH(oeServerConn)
+		if err != nil {
+			oeErrCh <- err
+			return
+		}
+		mcMsg, err := DecodeOE(p)
+		if err != nil {
+			oeErrCh <- err
+			return
+		}
+		if mc, ok := mcMsg.(*MassCancel); !ok || mc.Scope != types.MassCancelScopeInstrument || mc.Instrument != 1 || mc.Side != types.MassCancelSideBuy || !mc.Triggers {
+			oeErrCh <- errors.New("unexpected mass cancel")
+			return
+		}
+		mcr, _ := (&MassCancelReport{
+			ReportHeader:      ReportHeader{AcctSeq: 2, Seq: 2, Session: 11},
+			ReqRef:            2,
+			ReqSession:        11,
+			Scope:             types.MassCancelScopeInstrument,
+			Instrument:        1,
+			Side:              types.MassCancelSideBuy,
+			Triggers:          true,
+			Outcome:           types.MassCancelOutcomeApplied,
+			Orders:            3,
+			TriggersCancelled: 1,
+		}).Encode()
+		f, _ = EncodeSOFH(mcr)
 		_, err = oeServerConn.Write(f)
 		oeErrCh <- err
 	}()
@@ -447,7 +481,48 @@ func TestMdClientAndOeClientLoopback(t *testing.T) {
 	if !ok || acc.OrderID != 900 {
 		t.Fatalf("expected *OrderAccepted(900), got %#v", fr.App)
 	}
+	if err := oeClient.MassCancel(ctx, MassCancel{
+		Scope:      types.MassCancelScopeInstrument,
+		Instrument: 1,
+		Side:       types.MassCancelSideBuy,
+		Triggers:   true,
+	}); err != nil {
+		t.Fatalf("MassCancel: %v", err)
+	}
+	fr, err = oeClient.ReadFrame(ctx)
+	if err != nil || fr.App == nil {
+		t.Fatalf("ReadFrame MassCancelReport: %+v err=%v", fr, err)
+	}
+	mcr, ok := fr.App.(*MassCancelReport)
+	if !ok || mcr.Orders != 3 || mcr.TriggersCancelled != 1 || mcr.Outcome != types.MassCancelOutcomeApplied {
+		t.Fatalf("expected *MassCancelReport(3, 1), got %#v", fr.App)
+	}
 	if err := <-oeErrCh; err != nil {
 		t.Fatalf("oe server error: %v", err)
+	}
+}
+
+func TestSBENewOrderV3BackwardsCompatDecode(t *testing.T) {
+	if SchemaVersionApp != 4 {
+		t.Fatalf("SchemaVersionApp = %d, want 4", SchemaVersionApp)
+	}
+	// Construct a v3 NewOrder with blockLength = 39 (without ExecInst byte at @39).
+	buf := allocMessage(TemplateNewOrder, SchemaIDApp, 3, 39)
+	b := buf[HeaderLength:]
+	binary.LittleEndian.PutUint64(b[0:8], 777)
+	binary.LittleEndian.PutUint32(b[8:12], 3)
+	b[12] = uint8(types.SideSell)
+	binary.LittleEndian.PutUint64(b[13:21], 25)
+	b[21] = uint8(types.OrdTypeLimit)
+	putTicks128(b, 22, types.Uint128FromUint64(12345))
+	b[38] = uint8(types.TifIOC)
+
+	msg, err := DecodeOE(buf)
+	if err != nil {
+		t.Fatalf("DecodeOE v3 NewOrder: %v", err)
+	}
+	ord, ok := msg.(*NewOrder)
+	if !ok || ord.ClOrdID != 777 || ord.Instrument != 3 || ord.Side != types.SideSell || ord.Qty != 25 || ord.Price.Lo != 12345 || ord.Tif != types.TifIOC || ord.ExecInst != 0 {
+		t.Fatalf("unexpected decoded v3 NewOrder: %#v", msg)
 	}
 }

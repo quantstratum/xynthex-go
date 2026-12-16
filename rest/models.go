@@ -362,3 +362,112 @@ type CandleQuery struct {
 	Limit   *uint32
 	Segment string
 }
+
+// OpenOrder is an active resting order returned by order endpoints.
+type OpenOrder struct {
+	OrderID    types.U64     `json:"orderId"`
+	ClOrdID    types.U64     `json:"clOrdId"`
+	Session    uint32        `json:"session"`
+	Instrument uint32        `json:"instrument"`
+	Side       string        `json:"side"`
+	Price      types.Uint128 `json:"price"`
+	Leaves     types.U64     `json:"leaves"`
+	CumQty     types.U64     `json:"cumQty"`
+	Status     string        `json:"status"`
+}
+
+// OrdersAnswer is returned by GET /api/v1/orders.
+type OrdersAnswer struct {
+	Orders []OpenOrder `json:"orders"`
+}
+
+// NewOrderBody is the request body for POST /api/v1/orders.
+type NewOrderBody struct {
+	ClOrdID    types.U64      `json:"clOrdId"`
+	Instrument uint32         `json:"instrument"`
+	Side       string         `json:"side"`
+	Qty        types.U64      `json:"qty"`
+	OrdType    string         `json:"ordType"`
+	Price      *types.Uint128 `json:"price,omitempty"`
+	Tif        string         `json:"tif,omitempty"`
+	PostOnly   bool           `json:"postOnly,omitempty"`
+	ReduceOnly bool           `json:"reduceOnly,omitempty"`
+}
+
+// ReplaceBody is the request body for PUT /api/v1/orders/{orderId} and PUT /api/v1/client-orders/{clOrdId}.
+type ReplaceBody struct {
+	Price types.Uint128 `json:"price"`
+	Qty   types.U64     `json:"qty"`
+}
+
+// MassCancelQuery carries optional query parameters for DELETE /api/v1/orders.
+type MassCancelQuery struct {
+	Instrument *uint32
+	Side       string // optional "buy" or "sell"
+	Triggers   *bool
+}
+
+// OrderAnswer is returned by POST/PUT/DELETE order and trigger endpoints (HTTP 200 or 202).
+type OrderAnswer struct {
+	Outcome   string            `json:"outcome"`
+	Reason    string            `json:"reason,omitempty"`
+	OrderID   *types.U64        `json:"orderId,omitempty"`
+	ClOrdID   *types.U64        `json:"clOrdId,omitempty"`
+	TriggerID *types.U64        `json:"triggerId,omitempty"`
+	Status    string            `json:"status,omitempty"`
+	CumQty    *types.U64        `json:"cumQty,omitempty"`
+	Leaves    *types.U64        `json:"leaves,omitempty"`
+	Reports   []json.RawMessage `json:"reports"`
+}
+
+// MassCancelAnswer is returned by DELETE /api/v1/orders (HTTP 200 or 202).
+type MassCancelAnswer struct {
+	Outcome           string            `json:"outcome"`
+	Reason            string            `json:"reason,omitempty"`
+	Orders            *uint32           `json:"orders,omitempty"`
+	TriggersCancelled *uint32           `json:"triggersCancelled,omitempty"`
+	Reports           []json.RawMessage `json:"reports"`
+}
+
+// OrderView is returned by GET /api/v1/orders/{orderId} and GET /api/v1/client-orders/{clOrdId}.
+type OrderView struct {
+	Order   *OpenOrder        `json:"order"`
+	Reports []json.RawMessage `json:"reports"`
+}
+
+// PlaceTriggerBody is the request body for POST /api/v1/triggers.
+type PlaceTriggerBody struct {
+	ClOrdID    types.U64      `json:"clOrdId"`
+	Instrument uint32         `json:"instrument"`
+	Side       string         `json:"side"`
+	Qty        types.U64      `json:"qty"`
+	Source     string         `json:"source"`
+	Op         string         `json:"op"`
+	Level      types.Uint128  `json:"level"`
+	OrdType    string         `json:"ordType"`
+	Price      *types.Uint128 `json:"price,omitempty"`
+	Tif        string         `json:"tif,omitempty"`
+	ReduceOnly bool           `json:"reduceOnly,omitempty"`
+	OCO        *types.U64     `json:"oco,omitempty"`
+}
+
+// FillsQuery carries optional query parameters for GET /api/v1/fills.
+type FillsQuery struct {
+	From  *uint64
+	Limit *uint32
+}
+
+// FillsAnswer is returned by GET /api/v1/fills.
+type FillsAnswer struct {
+	Fills   []json.RawMessage `json:"fills"`
+	Through types.U64         `json:"through"`
+	Latest  types.U64         `json:"latest"`
+	Oldest  *types.U64        `json:"oldest,omitempty"`
+}
+
+// SessionAnswer is returned by GET /api/v1/session and DELETE /api/v1/session.
+type SessionAnswer struct {
+	Session *uint32 `json:"session"`
+	Cod     *string `json:"cod"`
+	Closed  *bool   `json:"closed,omitempty"`
+}

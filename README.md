@@ -17,12 +17,12 @@ Official Go client library for the **Xynthex** deterministic multi-instrument ex
 
 ## Key Features
 
-- **Complete Coverage of All Five TLS Gateways**:
-  - **REST (`rest`)**: Typed read-only client for public endpoint discovery (`/auth/config`), venue status, OpenAPI 3.1.0 schema, instruments, L2 books, trades, OHLCV candles, index series, marks, funding, triggers, and account equity.
-  - **WebSocket (`ws`)**: Full-duplex JSON streaming for L2 snapshots/deltas, trades, reference feeds, definitions, account state, order entry, conditional triggers, and execution report replay.
-  - **FIX 4.4 (`fix`)**: Wire-exact `SOH` (`0x01`) codec with BodyLength (`9`) and CheckSum (`10`) validation, dynamic `SenderCompID` (`ACC<account_id>`), session lifecycle (`A`, `5`, `0`, `1`), orders (`D`, `F`, `G`), security list (`x`), and account report replay (`U1`).
-  - **SBE Market Data (`sbe.MdClient`)**: Low-latency binary market data over 4-byte little-endian length framing and SBE 1.0 (schema `22617` v3, templates `1..24`).
-  - **SBE Order Entry / FIXP (`sbe.OeClient`)**: Binary order entry and trigger management over 6-byte big-endian SOFH (`0xEB50`), FIXP session layer (schema `2748` v0), and SBE 1.0 application templates (`100..129`).
+- **Complete Coverage of All Five TLS Gateways (Xynthex v1.1.4)**:
+  - **REST (`rest`)**: Typed client for public endpoint discovery (`/auth/config`), venue status, OpenAPI 3.1.0 schema, instruments, L2 books, trades, OHLCV candles, index series, marks, funding, account equity, REST order entry (`GET`/`POST`/`PUT`/`DELETE /api/v1/orders`, `/api/v1/client-orders`), mass cancel, trigger placement/cancellation, fills, and session management.
+  - **WebSocket (`ws`)**: Full-duplex JSON streaming for L2 snapshots/deltas, trades, reference feeds, definitions, account state, order entry (including `postOnly` and `reduceOnly`), mass cancel (`massCancel`, `massCancelReport`, `massCancelRejected`), conditional triggers, and execution report replay.
+  - **FIX 4.4 (`fix`)**: Wire-exact `SOH` (`0x01`) codec with BodyLength (`9`) and CheckSum (`10`) validation, dynamic `SenderCompID` (`ACC<account_id>`), session lifecycle (`A`, `5`, `0`, `1`), orders (`D`, `F`, `G`) with `ExecInst (18)` (`6`, `E`, `6 E`) and `OcoGroup (20021)`, mass cancel (`q`, `r`), security list (`x`), and account report replay (`U1`).
+  - **SBE Market Data (`sbe.MdClient`)**: Low-latency binary market data over 4-byte little-endian length framing and SBE 1.0 (schema `22617` v4, templates `1..24`).
+  - **SBE Order Entry / FIXP (`sbe.OeClient`)**: Binary order entry, mass cancel, and trigger management over 6-byte big-endian SOFH (`0xEB50`), FIXP session layer (schema `2748` v0), and SBE 1.0 application templates (`100..130`, schema `22617` v4).
 - **Zero `float64` in Financial Types**:
   - All prices, quantities, cash quanta, ticks, and scaled decimals are represented using exact integer and decimal primitives (`types.U64`, `types.I64`, `types.Uint128`, `types.Int128`, `types.Dec128`).
   - Lossless round-tripping across JSON decimal strings, FIX decimal tags, and little-endian SBE binary fields.
@@ -31,8 +31,8 @@ Official Go client library for the **Xynthex** deterministic multi-instrument ex
   - Only `ws` depends on a single external module (`github.com/coder/websocket`).
 - **`context.Context` Everywhere**:
   - Every network dial, handshake, HTTP request, and framed read/write honors `context.Context` cancellation and deadlines.
-- **Unified S1 Reason Codes (`0..31`)**:
-  - Consistent rejection taxonomy across REST (`*types.APIError`), WebSocket (`ErrorMsg` / reject frames), FIX 4.4, SBE-MD (`MdLogonReject`, `SubscribeReject`), and SBE-OE (`OrderRejected`, `CancelRejected`, `ReplaceRejected`, `EdgeReject`, `TriggerRejected`) via `types.ReasonCode` and `types.ParseReasonCode`.
+- **Unified S1 Reason Codes (`0..33`)**:
+  - Consistent rejection taxonomy across REST (`*types.APIError`), WebSocket (`ErrorMsg` / reject frames), FIX 4.4, SBE-MD (`MdLogonReject`, `SubscribeReject`), and SBE-OE (`OrderRejected`, `CancelRejected`, `ReplaceRejected`, `EdgeReject`, `TriggerRejected`, `MassCancelReport`) via `types.ReasonCode` and `types.ParseReasonCode`, including `PostOnlyWouldCross (32)` and `ReduceOnlyWouldIncrease (33)`.
 - **Race-Tested and Concurrency-Safe**:
   - Guarded read/write paths on stateful session clients, verified under `go test -race -count=1 ./...` on both Linux and macOS CI.
 
@@ -46,7 +46,7 @@ flowchart LR
     App --> SBEOE["sbe.OeClient\nSOFH + FIXP + SBE over TLS :9879"]
     App --> SBEMD["sbe.MdClient\n4B LE + SBE over TLS :9880"]
 
-    REST --> Types["types\nU64, I64, Uint128, Int128, Dec128,\nReasonCode (0..31), Enums"]
+    REST --> Types["types\nU64, I64, Uint128, Int128, Dec128,\nReasonCode (0..33), Enums"]
     WS --> Types
     FIX --> Types
     SBEOE --> Types
@@ -63,11 +63,11 @@ flowchart LR
 
 | Package | Import Path | Role | External Dependencies |
 |---|---|---|---|
-| `types` | `github.com/quantstratum/xynthex-go/types` | Exact numeric primitives (`U64`, `I64`, `Uint128`, `Int128`, `Dec128`), S1 reason codes (`0..31`), protocol enums, `APIError`, and default TLS endpoints | None (stdlib only) |
-| `rest` | `github.com/quantstratum/xynthex-go/rest` | Concurrency-safe HTTPS REST client for `/auth/config` and all `/api/v1/*` endpoints with typed JSON models | None (stdlib only) |
-| `ws` | `github.com/quantstratum/xynthex-go/ws` | Typed WebSocket client covering `Hello`/`Welcome` handshake, market-data subscriptions, order entry, triggers, and replay | `github.com/coder/websocket` |
-| `fix` | `github.com/quantstratum/xynthex-go/fix` | FIX 4.4 `SOH` wire codec, checksum and length validation, typed message parser, and TLS TCP order-entry client | None (stdlib only) |
-| `sbe` | `github.com/quantstratum/xynthex-go/sbe` | SOFH and 4B-LE framing, FIXP (`2748` v0) session codec, SBE-MD (`1..24`) and SBE-OE (`100..129`) codecs (`22617` v3), and TLS clients | None (stdlib only) |
+| `types` | `github.com/quantstratum/xynthex-go/types` | Exact numeric primitives (`U64`, `I64`, `Uint128`, `Int128`, `Dec128`), S1 reason codes (`0..33`), protocol enums, `APIError`, and default TLS endpoints | None (stdlib only) |
+| `rest` | `github.com/quantstratum/xynthex-go/rest` | Concurrency-safe HTTPS REST client for `/auth/config` and all `/api/v1/*` market-data, order-entry, trigger, fill, and session endpoints | None (stdlib only) |
+| `ws` | `github.com/quantstratum/xynthex-go/ws` | Typed WebSocket client covering `Hello`/`Welcome` handshake, market-data subscriptions, order entry, mass cancel, triggers, and replay | `github.com/coder/websocket` |
+| `fix` | `github.com/quantstratum/xynthex-go/fix` | FIX 4.4 `SOH` wire codec, checksum and length validation, typed message parser, and TLS TCP order-entry client (including `q`/`r` mass cancel and `20021` OCO) | None (stdlib only) |
+| `sbe` | `github.com/quantstratum/xynthex-go/sbe` | SOFH and 4B-LE framing, FIXP (`2748` v0) session codec, SBE-MD (`1..24`) and SBE-OE (`100..130`) codecs (`22617` v4), and TLS clients | None (stdlib only) |
 
 ## Live Public Instance & Endpoints
 
@@ -76,11 +76,11 @@ A live public Xynthex venue is hosted at **[https://xynthex.quantstratum.com](ht
 | Gateway / Endpoint | Package | Default Address | Transport & Framing | Authentication | Frame Limit |
 |---|---|---|---|---|---|
 | **Endpoint Discovery** | `rest` | `https://xynthex.quantstratum.com/auth/config` | HTTPS (`GET`, JSON) | Public (none) | Standard HTTP |
-| **REST API** | `rest` | `https://xynthex.quantstratum.com/api/v1/*` | HTTPS (`GET`, JSON) | `Authorization: Bearer <token>` (public: `/status`, `/openapi.json`) | Standard HTTP |
+| **REST API** | `rest` | `https://xynthex.quantstratum.com/api/v1/*` | HTTPS (`GET`/`POST`/`PUT`/`DELETE`, JSON) | `Authorization: Bearer <token>` (public: `/status`, `/openapi.json`) | Standard HTTP |
 | **WebSocket** | `ws` | `wss://xynthex.quantstratum.com/ws` | WSS, UTF-8 JSON text frames (protocol v1) | `token` in initial `hello` frame | 64 KiB client TX / 4 MiB RX |
 | **FIX 4.4 Order Entry** | `fix` | `xynthex.quantstratum.com:9878` | FIX 4.4 (`SOH`, `8=FIX.4.4`) over TLS 1.2+ | `SenderCompID=ACC<id>`, `Username (553)=<id>`, `Password (554)=<token>` | 4 MiB (`MaxMessageBytes`) |
-| **SBE Order Entry (FIXP)** | `sbe` | `xynthex.quantstratum.com:9879` | SOFH (6B BE `0xEB50`) + FIXP (`2748` v0) + SBE (`22617` v3) over TLS 1.2+ | `Credentials (100)` inside FIXP Negotiate & Establish | 4 KiB (`MaxSBEOEFrameBytes`) |
-| **SBE Market Data** | `sbe` | `xynthex.quantstratum.com:9880` | 4-byte LE length prefix + SBE (`22617` v3) over TLS 1.2+ | `token` in `MdLogon (1)` | 64 KiB (`MaxSBEMDFrameBytes`) |
+| **SBE Order Entry (FIXP)** | `sbe` | `xynthex.quantstratum.com:9879` | SOFH (6B BE `0xEB50`) + FIXP (`2748` v0) + SBE (`22617` v4) over TLS 1.2+ | `Credentials (100)` inside FIXP Negotiate & Establish | 4 KiB (`MaxSBEOEFrameBytes`) |
+| **SBE Market Data** | `sbe` | `xynthex.quantstratum.com:9880` | 4-byte LE length prefix + SBE (`22617` v4) over TLS 1.2+ | `token` in `MdLogon (1)` | 64 KiB (`MaxSBEMDFrameBytes`) |
 
 ## Exact Units & Wire Numeric Model
 
@@ -101,7 +101,7 @@ Handshake responses across every gateway (`rest.RunAnswer`, `ws.WelcomeMsg`, `fi
 Requires **Go 1.27** or newer (matching [`go.mod`](./go.mod)):
 
 ```sh
-go get github.com/quantstratum/xynthex-go@v0.1.0
+go get github.com/quantstratum/xynthex-go@v0.2.0
 ```
 
 ## Quick Start
@@ -121,6 +121,7 @@ import (
 	"time"
 
 	"github.com/quantstratum/xynthex-go/rest"
+	"github.com/quantstratum/xynthex-go/types"
 )
 
 func main() {
@@ -147,6 +148,22 @@ func main() {
 		log.Fatal(err)
 	}
 	fmt.Printf("active instruments: %d\n", len(instruments.Instruments))
+
+	px := types.Uint128FromUint64(10000)
+	ans, err := client.PlaceOrder(ctx, rest.NewOrderBody{
+		ClOrdID:    1001,
+		Instrument: 1,
+		Side:       types.SideBuy.WSString(),
+		Qty:        10,
+		OrdType:    types.OrdTypeLimit.WSString(),
+		Price:      &px,
+		Tif:        types.TifGTC.WSString(),
+		PostOnly:   true,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("placed order outcome=%s\n", ans.Outcome)
 }
 ```
 
@@ -177,6 +194,7 @@ if err := client.NewOrder(ctx, ws.NewOrderReq{
 	OrdType:    types.OrdTypeLimit.WSString(),
 	Price:      types.Uint128FromUint64(10000),
 	Tif:        types.TifGTC.WSString(),
+	PostOnly:   true,
 }); err != nil {
 	log.Fatal(err)
 }
@@ -216,6 +234,7 @@ if _, err := client.NewOrderSingle(ctx, fix.NewOrderSingleRequest{
 	OrdType:     "2",
 	Price:       "100.00",
 	TimeInForce: types.TifGTC.FIXString(),
+	ExecInst:    "6", // post-only ("E"=reduce-only, "6 E"=both)
 }); err != nil {
 	log.Fatal(err)
 }
@@ -278,6 +297,7 @@ if err := oe.NewOrder(ctx, sbe.NewOrder{
 	OrdType:    types.OrdTypeLimit,
 	Price:      types.Uint128FromUint64(10000),
 	Tif:        types.TifGTC,
+	ExecInst:   types.ExecInstPostOnly,
 }); err != nil {
 	log.Fatal(err)
 }
@@ -303,7 +323,7 @@ xynthex-go/
 ├── rest/                 # HTTPS REST client (/auth/config, /api/v1/*) and JSON response models
 ├── ws/                   # WSS client, Hello/Welcome handshake, market data, orders, and triggers
 ├── fix/                  # FIX 4.4 SOH codec, checksum validation, message parser, and TLS client
-├── sbe/                  # SOFH/4B-LE framing, FIXP (2748 v0), SBE-MD (1..24), SBE-OE (100..129), TLS clients
+├── sbe/                  # SOFH/4B-LE framing, FIXP (2748 v0), SBE-MD (1..24), SBE-OE (100..130), TLS clients
 ├── rules/                # Repository engineering standards (global_rules.md)
 ├── .github/workflows/    # GitHub Actions CI matrix (ubuntu-latest & macos-latest)
 ├── Makefile              # fmt, fmt-check, vet, test (-race), build, pre-push

@@ -4,6 +4,7 @@ package rest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -164,5 +165,229 @@ func TestRESTClientEndpoints(t *testing.T) {
 	rc, ok := apiErr.ReasonCode()
 	if !ok || rc != types.ReasonNotAuthorized {
 		t.Fatalf("expected ReasonNotAuthorized, got ok=%v rc=%v", ok, rc)
+	}
+}
+
+func TestRESTOrderEntryTriggersFillsAndSession(t *testing.T) {
+	const testToken = "test-oe-token"
+	mux := http.NewServeMux()
+
+	requireAuth := func(h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer "+testToken {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"reason":"MissingScope"}`))
+				return
+			}
+			h(w, r)
+		}
+	}
+
+	mux.HandleFunc("/api/v1/orders", requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			_, _ = w.Write([]byte(`{"orders":[{"orderId":"500","clOrdId":"1001","session":9,"instrument":1,"side":"buy","price":"10000","leaves":"10","cumQty":"0","status":"new"}]}`))
+		case http.MethodPost:
+			var body NewOrderBody
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if body.ClOrdID != 1001 || !body.PostOnly || !body.ReduceOnly || body.Price == nil || body.Price.Lo != 10000 {
+				t.Errorf("unexpected NewOrderBody: %+v", body)
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"outcome":"pending","orderId":"500","clOrdId":"1001","status":"new","cumQty":"0","leaves":"10","reports":[]}`))
+		case http.MethodDelete:
+			if r.URL.Query().Get("instrument") != "1" || r.URL.Query().Get("side") != "buy" || r.URL.Query().Get("triggers") != "true" {
+				t.Errorf("unexpected mass cancel query: %s", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{"outcome":"accepted","orders":3,"triggersCancelled":1,"reports":[]}`))
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+
+	mux.HandleFunc("/api/v1/orders/500", requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			_, _ = w.Write([]byte(`{"order":{"orderId":"500","clOrdId":"1001","session":9,"instrument":1,"side":"buy","price":"10000","leaves":"10","cumQty":"0","status":"new"},"reports":[{"type":"orderAccepted"}]}`))
+		case http.MethodPut:
+			var body ReplaceBody
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Price.Lo != 10050 || body.Qty != 12 {
+				t.Errorf("unexpected ReplaceBody: %+v err=%v", body, err)
+			}
+			_, _ = w.Write([]byte(`{"outcome":"accepted","orderId":"500","clOrdId":"1001","leaves":"12","reports":[]}`))
+		case http.MethodDelete:
+			_, _ = w.Write([]byte(`{"outcome":"accepted","orderId":"500","clOrdId":"1001","status":"cancelled","reports":[]}`))
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+
+	mux.HandleFunc("/api/v1/client-orders/1001", requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			_, _ = w.Write([]byte(`{"order":{"orderId":"500","clOrdId":"1001","session":9,"instrument":1,"side":"buy","price":"10000","leaves":"10","cumQty":"0","status":"new"},"reports":[]}`))
+		case http.MethodPut:
+			var body ReplaceBody
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Price.Lo != 10075 || body.Qty != 8 {
+				t.Errorf("unexpected client ReplaceBody: %+v err=%v", body, err)
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"outcome":"pending","clOrdId":"1001","reports":[]}`))
+		case http.MethodDelete:
+			_, _ = w.Write([]byte(`{"outcome":"accepted","clOrdId":"1001","reports":[]}`))
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+
+	mux.HandleFunc("/api/v1/triggers", requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var body PlaceTriggerBody
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ClOrdID != 2001 || body.OCO == nil || *body.OCO != 77 {
+			t.Errorf("unexpected PlaceTriggerBody: %+v err=%v", body, err)
+		}
+		_, _ = w.Write([]byte(`{"outcome":"accepted","triggerId":"88","clOrdId":"2001","reports":[]}`))
+	}))
+
+	mux.HandleFunc("/api/v1/triggers/2001", requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		_, _ = w.Write([]byte(`{"outcome":"accepted","triggerId":"88","clOrdId":"2001","reports":[]}`))
+	}))
+
+	mux.HandleFunc("/api/v1/fills", requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("from") != "10" || r.URL.Query().Get("limit") != "50" {
+			t.Errorf("unexpected fills query: %s", r.URL.RawQuery)
+		}
+		_, _ = w.Write([]byte(`{"fills":[{"tradeId":"7"}],"through":"20","latest":"25","oldest":"1"}`))
+	}))
+
+	mux.HandleFunc("/api/v1/session", requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			_, _ = w.Write([]byte(`{"session":9,"cod":"on"}`))
+		case http.MethodDelete:
+			_, _ = w.Write([]byte(`{"session":9,"cod":"on","closed":true}`))
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	ctx := context.Background()
+	c := NewClient(WithBaseURL(srv.URL), WithToken(testToken), WithHTTPClient(srv.Client()))
+
+	orders, err := c.Orders(ctx)
+	if err != nil || len(orders.Orders) != 1 || orders.Orders[0].OrderID != 500 {
+		t.Fatalf("Orders failed: %+v err=%v", orders, err)
+	}
+
+	px := types.Uint128FromUint64(10000)
+	placed, err := c.PlaceOrder(ctx, NewOrderBody{
+		ClOrdID:    1001,
+		Instrument: 1,
+		Side:       types.SideBuy.WSString(),
+		Qty:        10,
+		OrdType:    types.OrdTypeLimit.WSString(),
+		Price:      &px,
+		Tif:        types.TifGTC.WSString(),
+		PostOnly:   true,
+		ReduceOnly: true,
+	})
+	if err != nil || placed.Outcome != "pending" || placed.OrderID == nil || *placed.OrderID != 500 {
+		t.Fatalf("PlaceOrder failed: %+v err=%v", placed, err)
+	}
+
+	inst := uint32(1)
+	trigsFlag := true
+	mc, err := c.MassCancelOrders(ctx, &MassCancelQuery{
+		Instrument: &inst,
+		Side:       types.SideBuy.WSString(),
+		Triggers:   &trigsFlag,
+	})
+	if err != nil || mc.Outcome != "accepted" || mc.Orders == nil || *mc.Orders != 3 || mc.TriggersCancelled == nil || *mc.TriggersCancelled != 1 {
+		t.Fatalf("MassCancelOrders failed: %+v err=%v", mc, err)
+	}
+
+	view, err := c.OrderByID(ctx, 500)
+	if err != nil || view.Order == nil || view.Order.OrderID != 500 || len(view.Reports) != 1 {
+		t.Fatalf("OrderByID failed: %+v err=%v", view, err)
+	}
+	rep, err := c.ReplaceOrderByID(ctx, 500, ReplaceBody{Price: types.Uint128FromUint64(10050), Qty: 12})
+	if err != nil || rep.Outcome != "accepted" || rep.Leaves == nil || *rep.Leaves != 12 {
+		t.Fatalf("ReplaceOrderByID failed: %+v err=%v", rep, err)
+	}
+	cxl, err := c.CancelOrderByID(ctx, 500)
+	if err != nil || cxl.Outcome != "accepted" || cxl.Status != "cancelled" {
+		t.Fatalf("CancelOrderByID failed: %+v err=%v", cxl, err)
+	}
+
+	cview, err := c.OrderByClientID(ctx, 1001)
+	if err != nil || cview.Order == nil || cview.Order.ClOrdID != 1001 {
+		t.Fatalf("OrderByClientID failed: %+v err=%v", cview, err)
+	}
+	crep, err := c.ReplaceOrderByClientID(ctx, 1001, ReplaceBody{Price: types.Uint128FromUint64(10075), Qty: 8})
+	if err != nil || crep.Outcome != "pending" {
+		t.Fatalf("ReplaceOrderByClientID failed: %+v err=%v", crep, err)
+	}
+	ccxl, err := c.CancelOrderByClientID(ctx, 1001)
+	if err != nil || ccxl.Outcome != "accepted" {
+		t.Fatalf("CancelOrderByClientID failed: %+v err=%v", ccxl, err)
+	}
+
+	oco := types.U64(77)
+	pt, err := c.PlaceTrigger(ctx, PlaceTriggerBody{
+		ClOrdID:    2001,
+		Instrument: 1,
+		Side:       types.SideSell.WSString(),
+		Qty:        5,
+		Source:     types.TriggerSourceMark.WSString(),
+		Op:         types.TriggerOpAtOrBelow.WSString(),
+		Level:      types.Uint128FromUint64(9900),
+		OrdType:    types.OrdTypeMarket.WSString(),
+		Tif:        types.TifIOC.WSString(),
+		ReduceOnly: true,
+		OCO:        &oco,
+	})
+	if err != nil || pt.Outcome != "accepted" || pt.TriggerID == nil || *pt.TriggerID != 88 {
+		t.Fatalf("PlaceTrigger failed: %+v err=%v", pt, err)
+	}
+	ct, err := c.CancelTrigger(ctx, 2001)
+	if err != nil || ct.Outcome != "accepted" {
+		t.Fatalf("CancelTrigger failed: %+v err=%v", ct, err)
+	}
+
+	from := uint64(10)
+	lim := uint32(50)
+	fills, err := c.Fills(ctx, &FillsQuery{From: &from, Limit: &lim})
+	if err != nil || len(fills.Fills) != 1 || fills.Through != 20 || fills.Latest != 25 || fills.Oldest == nil || *fills.Oldest != 1 {
+		t.Fatalf("Fills failed: %+v err=%v", fills, err)
+	}
+
+	sess, err := c.Session(ctx)
+	if err != nil || sess.Session == nil || *sess.Session != 9 || sess.Cod == nil || *sess.Cod != "on" {
+		t.Fatalf("Session failed: %+v err=%v", sess, err)
+	}
+	closedSess, err := c.CloseSession(ctx)
+	if err != nil || closedSess.Closed == nil || !*closedSess.Closed {
+		t.Fatalf("CloseSession failed: %+v err=%v", closedSess, err)
+	}
+
+	// Verify 403 MissingScope surfaces as *types.APIError.
+	noScope := NewClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+	_, err = noScope.Orders(ctx)
+	var apiErr *types.APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusForbidden || apiErr.Reason != "MissingScope" {
+		t.Fatalf("expected 403 MissingScope APIError, got %v", err)
 	}
 }

@@ -32,8 +32,9 @@ type NewOrderSingleRequest struct {
 	Price         string // exact decimal USDC multiple of tick
 	StopPx        string // exact decimal USDC trigger level
 	TimeInForce   string // "1"=GTC, "3"=IOC, "4"=FOK
-	ExecInst      string // "E" for reduce-only
+	ExecInst      string // "6"=post-only, "E"=reduce-only, "6 E"=both
 	TriggerSource *types.TriggerSource
+	OcoGroup      *uint64 // optional tag 20021 on trigger D (absent/"0" for none)
 	TransactTime  time.Time
 }
 
@@ -63,6 +64,16 @@ type OrderCancelReplaceRequest struct {
 	Price        string
 	TimeInForce  string // optional "1"
 	TransactTime time.Time
+}
+
+// OrderMassCancelRequest configures FIX 4.4 OrderMassCancelRequest (35=q).
+type OrderMassCancelRequest struct {
+	ClOrdID               uint64
+	MassCancelRequestType string      // "1"=instrument, "7"=all
+	Symbol                string      // optional when 530="1"
+	SecurityID            *uint32     // sets 48=<id> and 22=8 when non-nil
+	Side                  *types.Side // optional tag 54 ("1"=buy, "2"=sell)
+	TransactTime          time.Time
 }
 
 // SecurityListRequest configures FIX 4.4 SecurityListRequest (35=x).
@@ -190,6 +201,7 @@ type ExecutionReportMessage struct {
 	Price         string
 	StopPx        string
 	TimeInForce   string
+	ExecInst      string
 	LastQty       string
 	LastPx        string
 	LeavesQty     string
@@ -197,6 +209,7 @@ type ExecutionReportMessage struct {
 	AvgPx         string
 	LastLiquidity string
 	OrdRejReason  string
+	OcoGroup      string
 	Text          string
 	TransactTime  string
 	raw           *RawMessage
@@ -220,6 +233,30 @@ type OrderCancelRejectMessage struct {
 
 func (m *OrderCancelRejectMessage) FIXMsgType() string { return MsgOrderCancelReject }
 func (m *OrderCancelRejectMessage) Raw() *RawMessage   { return m.raw }
+
+// OrderMassCancelReportMessage represents a parsed OrderMassCancelReport (35=r).
+type OrderMassCancelReportMessage struct {
+	Header
+	ClOrdID                string
+	OrderID                string
+	MassCancelRequestType  string
+	MassCancelResponse     string
+	TotalAffectedOrders    string
+	MassCancelRejectReason string
+	Text                   string
+	Symbol                 string
+	SecurityID             string
+	SecurityIDSource       string
+	Side                   string
+	TransactTime           string
+	AccountSeq             string
+	OwnerSession           string
+	AccountReportReqID     string
+	raw                    *RawMessage
+}
+
+func (m *OrderMassCancelReportMessage) FIXMsgType() string { return MsgOrderMassCancelReport }
+func (m *OrderMassCancelReportMessage) Raw() *RawMessage   { return m.raw }
 
 // BusinessMessageRejectMessage represents a parsed BusinessMessageReject (35=j).
 type BusinessMessageRejectMessage struct {
@@ -390,6 +427,7 @@ func ParseMessage(raw *RawMessage) (Message, error) {
 			Price:         raw.GetString(TagPrice),
 			StopPx:        raw.GetString(TagStopPx),
 			TimeInForce:   raw.GetString(TagTimeInForce),
+			ExecInst:      raw.GetString(TagExecInst),
 			LastQty:       raw.GetString(TagLastQty),
 			LastPx:        raw.GetString(TagLastPx),
 			LeavesQty:     raw.GetString(TagLeavesQty),
@@ -397,6 +435,7 @@ func ParseMessage(raw *RawMessage) (Message, error) {
 			AvgPx:         raw.GetString(TagAvgPx),
 			LastLiquidity: raw.GetString(TagLastLiquidityInd),
 			OrdRejReason:  raw.GetString(TagOrdRejReason),
+			OcoGroup:      raw.GetString(TagOcoGroup),
 			Text:          raw.GetString(TagText),
 			TransactTime:  raw.GetString(TagTransactTime),
 			raw:           raw,
@@ -412,6 +451,26 @@ func ParseMessage(raw *RawMessage) (Message, error) {
 			CxlRejReason:     raw.GetString(TagCxlRejReason),
 			Text:             raw.GetString(TagText),
 			raw:              raw,
+		}, nil
+	case MsgOrderMassCancelReport:
+		return &OrderMassCancelReportMessage{
+			Header:                 hdr,
+			ClOrdID:                raw.GetString(TagClOrdID),
+			OrderID:                raw.GetString(TagOrderID),
+			MassCancelRequestType:  raw.GetString(TagMassCancelRequestType),
+			MassCancelResponse:     raw.GetString(TagMassCancelResponse),
+			TotalAffectedOrders:    raw.GetString(TagTotalAffectedOrders),
+			MassCancelRejectReason: raw.GetString(TagMassCancelRejectReason),
+			Text:                   raw.GetString(TagText),
+			Symbol:                 raw.GetString(TagSymbol),
+			SecurityID:             raw.GetString(TagSecurityID),
+			SecurityIDSource:       raw.GetString(TagSecurityIDSource),
+			Side:                   raw.GetString(TagSide),
+			TransactTime:           raw.GetString(TagTransactTime),
+			AccountSeq:             raw.GetString(TagAccountSeq),
+			OwnerSession:           raw.GetString(TagOwnerSession),
+			AccountReportReqID:     raw.GetString(TagAccountReportReqID),
+			raw:                    raw,
 		}, nil
 	case MsgBusinessMessageReject:
 		refSeq, err := raw.GetUint64(TagRefSeqNum)

@@ -353,6 +353,15 @@ func (c *OeClient) CancelTrigger(ctx context.Context, clOrdID uint64) error {
 	return c.writePayload(ctx, payload)
 }
 
+// MassCancel sends MassCancel (107).
+func (c *OeClient) MassCancel(ctx context.Context, req MassCancel) error {
+	payload, err := req.Encode()
+	if err != nil {
+		return err
+	}
+	return c.writePayload(ctx, payload)
+}
+
 // SendHeartbeat sends FIXP UnsequencedHeartbeat (10).
 func (c *OeClient) SendHeartbeat(ctx context.Context) error {
 	payload, err := (&FIXPUnsequencedHeartbeat{}).Encode()

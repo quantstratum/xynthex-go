@@ -80,19 +80,26 @@ const (
 	TagBusinessRejectRefID     = 379
 	TagBusinessRejectReason    = 380
 	TagCxlRejResponseTo        = 434
+	TagMassCancelRequestType   = 530
+	TagMassCancelResponse      = 531
+	TagMassCancelRejectReason  = 532
+	TagTotalAffectedOrders     = 533
 	TagUsername                = 553
 	TagPassword                = 554
 	TagSecurityListRequestType = 559
 	TagSecurityRequestResult   = 560
 	TagLastLiquidityInd        = 851
 
-	// Xynthex custom tags (20001..20019).
+	// Xynthex custom tags (20001..20021).
 	TagCancelOnDisconnect = 20001
+	TagAccountSeq         = 20002
 	TagAccountReportReqID = 20003
 	TagFromAccountSeq     = 20004
+	TagOwnerSession       = 20006
 	TagCashDecimals       = 20017
 	TagXYZQuantum         = 20018
 	TagTriggerSource      = 20019
+	TagOcoGroup           = 20021
 )
 
 // FIX 4.4 MsgType (35) constants.
@@ -111,6 +118,8 @@ const (
 	MsgOrderCancelReplaceRequest = "G"
 	MsgSecurityStatus            = "f"
 	MsgBusinessMessageReject     = "j"
+	MsgOrderMassCancelRequest    = "q"
+	MsgOrderMassCancelReport     = "r"
 	MsgSecurityListRequest       = "x"
 	MsgSecurityList              = "y"
 	MsgAccountReportRequest      = "U1"

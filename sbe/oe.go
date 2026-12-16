@@ -9,7 +9,7 @@ import (
 	"github.com/quantstratum/xynthex-go/types"
 )
 
-// SBE-OE template IDs (Schema 22617, Version 3, IDs 100..129).
+// SBE-OE template IDs (Schema 22617, Version 4, IDs 100..130).
 const (
 	TemplateCredentials         uint16 = 100
 	TemplateNewOrder            uint16 = 101
@@ -18,6 +18,7 @@ const (
 	TemplateReportReplayRequest uint16 = 104
 	TemplatePlaceTrigger        uint16 = 105
 	TemplateCancelTrigger       uint16 = 106
+	TemplateMassCancel          uint16 = 107
 
 	TemplateSessionInfo       uint16 = 110
 	TemplateOrderAccepted     uint16 = 111
@@ -39,9 +40,10 @@ const (
 	TemplateTriggerFired      uint16 = 127
 	TemplateTriggerCancelled  uint16 = 128
 	TemplateTriggerDeferred   uint16 = 129
+	TemplateMassCancelReport  uint16 = 130
 )
 
-// OEMessage is implemented by all decoded SBE Order Entry messages (templates 100..129).
+// OEMessage is implemented by all decoded SBE Order Entry messages (templates 100..130).
 type OEMessage interface {
 	OETemplateID() uint16
 }
@@ -135,7 +137,7 @@ func (m *Credentials) Encode() ([]byte, error) {
 	return appendVarBytes(buf, []byte(m.Secret))
 }
 
-// NewOrder (template 101, blockLength 39).
+// NewOrder (template 101, blockLength 40 in schema v4; 39 in v3).
 type NewOrder struct {
 	ClOrdID    uint64
 	Instrument uint32
@@ -144,13 +146,14 @@ type NewOrder struct {
 	OrdType    types.OrdType
 	Price      types.Uint128
 	Tif        types.Tif
+	ExecInst   uint8
 }
 
 func (m *NewOrder) OETemplateID() uint16 { return TemplateNewOrder }
 
 // Encode serializes NewOrder to SBE bytes.
 func (m *NewOrder) Encode() ([]byte, error) {
-	buf := allocMessage(TemplateNewOrder, SchemaIDApp, SchemaVersionApp, 39)
+	buf := allocMessage(TemplateNewOrder, SchemaIDApp, SchemaVersionApp, 40)
 	b := buf[HeaderLength:]
 	binary.LittleEndian.PutUint64(b[0:8], m.ClOrdID)
 	binary.LittleEndian.PutUint32(b[8:12], m.Instrument)
@@ -159,6 +162,7 @@ func (m *NewOrder) Encode() ([]byte, error) {
 	b[21] = uint8(m.OrdType)
 	putTicks128(b, 22, m.Price)
 	b[38] = uint8(m.Tif)
+	b[39] = m.ExecInst
 	return buf, nil
 }
 
@@ -268,6 +272,29 @@ func (m *CancelTrigger) OETemplateID() uint16 { return TemplateCancelTrigger }
 func (m *CancelTrigger) Encode() ([]byte, error) {
 	buf := allocMessage(TemplateCancelTrigger, SchemaIDApp, SchemaVersionApp, 8)
 	binary.LittleEndian.PutUint64(buf[HeaderLength:HeaderLength+8], m.ClOrdID)
+	return buf, nil
+}
+
+// MassCancel (template 107, blockLength 7).
+type MassCancel struct {
+	Scope      types.MassCancelScope
+	Instrument uint32
+	Side       types.MassCancelSide
+	Triggers   bool
+}
+
+func (m *MassCancel) OETemplateID() uint16 { return TemplateMassCancel }
+
+// Encode serializes MassCancel to SBE bytes.
+func (m *MassCancel) Encode() ([]byte, error) {
+	buf := allocMessage(TemplateMassCancel, SchemaIDApp, SchemaVersionApp, 7)
+	b := buf[HeaderLength:]
+	b[0] = uint8(m.Scope)
+	binary.LittleEndian.PutUint32(b[1:5], m.Instrument)
+	b[5] = uint8(m.Side)
+	if m.Triggers {
+		b[6] = 1
+	}
 	return buf, nil
 }
 
@@ -717,7 +744,44 @@ func (m *TriggerDeferred) Encode() ([]byte, error) {
 	return buf, nil
 }
 
-// DecodeOE decodes any SBE Order Entry message (schema 22617, templates 100..129).
+// MassCancelReport (template 130, blockLength 63).
+type MassCancelReport struct {
+	ReportHeader
+	ReqRef            uint64
+	ReqSession        uint32
+	Scope             types.MassCancelScope
+	Instrument        uint32
+	Side              types.MassCancelSide
+	Triggers          bool
+	Outcome           types.MassCancelOutcome
+	Orders            uint32
+	TriggersCancelled uint32
+	Reason            types.ReasonCode
+}
+
+func (m *MassCancelReport) OETemplateID() uint16 { return TemplateMassCancelReport }
+
+// Encode serializes MassCancelReport to SBE bytes.
+func (m *MassCancelReport) Encode() ([]byte, error) {
+	buf := allocMessage(TemplateMassCancelReport, SchemaIDApp, SchemaVersionApp, 63)
+	b := buf[HeaderLength:]
+	putReportHeader(b, m.ReportHeader)
+	binary.LittleEndian.PutUint64(b[33:41], m.ReqRef)
+	binary.LittleEndian.PutUint32(b[41:45], m.ReqSession)
+	b[45] = uint8(m.Scope)
+	binary.LittleEndian.PutUint32(b[46:50], m.Instrument)
+	b[50] = uint8(m.Side)
+	if m.Triggers {
+		b[51] = 1
+	}
+	b[52] = uint8(m.Outcome)
+	binary.LittleEndian.PutUint32(b[53:57], m.Orders)
+	binary.LittleEndian.PutUint32(b[57:61], m.TriggersCancelled)
+	binary.LittleEndian.PutUint16(b[61:63], uint16(m.Reason))
+	return buf, nil
+}
+
+// DecodeOE decodes any SBE Order Entry message (schema 22617, templates 100..130).
 func DecodeOE(src []byte) (OEMessage, error) {
 	hdr, err := DecodeHeader(src)
 	if err != nil {
@@ -748,6 +812,10 @@ func DecodeOE(src []byte) (OEMessage, error) {
 		if err != nil {
 			return nil, err
 		}
+		var execInst uint8
+		if len(b) >= 40 {
+			execInst = b[39]
+		}
 		return &NewOrder{
 			ClOrdID:    binary.LittleEndian.Uint64(b[0:8]),
 			Instrument: binary.LittleEndian.Uint32(b[8:12]),
@@ -756,6 +824,7 @@ func DecodeOE(src []byte) (OEMessage, error) {
 			OrdType:    types.OrdType(b[21]),
 			Price:      getTicks128(b, 22),
 			Tif:        types.Tif(b[38]),
+			ExecInst:   execInst,
 		}, nil
 
 	case TemplateCancelOrder:
@@ -815,6 +884,18 @@ func DecodeOE(src []byte) (OEMessage, error) {
 			return nil, err
 		}
 		return &CancelTrigger{ClOrdID: binary.LittleEndian.Uint64(b[0:8])}, nil
+
+	case TemplateMassCancel:
+		_, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateMassCancel, 7)
+		if err != nil {
+			return nil, err
+		}
+		return &MassCancel{
+			Scope:      types.MassCancelScope(b[0]),
+			Instrument: binary.LittleEndian.Uint32(b[1:5]),
+			Side:       types.MassCancelSide(b[5]),
+			Triggers:   b[6] != 0,
+		}, nil
 
 	case TemplateSessionInfo:
 		_, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateSessionInfo, 30)
@@ -1071,6 +1152,25 @@ func DecodeOE(src []byte) (OEMessage, error) {
 		return &TriggerDeferred{
 			ReportHeader: getReportHeader(b),
 			TriggerID:    binary.LittleEndian.Uint64(b[33:41]),
+		}, nil
+
+	case TemplateMassCancelReport:
+		_, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateMassCancelReport, 63)
+		if err != nil {
+			return nil, err
+		}
+		return &MassCancelReport{
+			ReportHeader:      getReportHeader(b),
+			ReqRef:            binary.LittleEndian.Uint64(b[33:41]),
+			ReqSession:        binary.LittleEndian.Uint32(b[41:45]),
+			Scope:             types.MassCancelScope(b[45]),
+			Instrument:        binary.LittleEndian.Uint32(b[46:50]),
+			Side:              types.MassCancelSide(b[50]),
+			Triggers:          b[51] != 0,
+			Outcome:           types.MassCancelOutcome(b[52]),
+			Orders:            binary.LittleEndian.Uint32(b[53:57]),
+			TriggersCancelled: binary.LittleEndian.Uint32(b[57:61]),
+			Reason:            types.ReasonCode(binary.LittleEndian.Uint16(b[61:63])),
 		}, nil
 
 	default:

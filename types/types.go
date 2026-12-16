@@ -363,78 +363,82 @@ func (d *Dec128) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ReasonCode is the unified S1 rejection reason code (0..31) across all Xynthex gateways.
+// ReasonCode is the unified S1 rejection reason code (0..33) across all Xynthex gateways.
 type ReasonCode uint16
 
-// Unified S1 reason codes (0..31).
+// Unified S1 reason codes (0..33).
 const (
-	ReasonUnknownInstrument      ReasonCode = 0
-	ReasonNotActive              ReasonCode = 1
-	ReasonDuplicateClOrdID       ReasonCode = 2
-	ReasonQuantityOutOfRange     ReasonCode = 3
-	ReasonZeroPrice              ReasonCode = 4
-	ReasonZeroQuantity           ReasonCode = 5
-	ReasonRateLimited            ReasonCode = 6
-	ReasonInsufficientCollateral ReasonCode = 7
-	ReasonAdmissionOther         ReasonCode = 8
-	ReasonNoOppositePrice        ReasonCode = 9
-	ReasonCollarOverflow         ReasonCode = 10
-	ReasonOrderIDExhausted       ReasonCode = 11
-	ReasonBookRefused            ReasonCode = 12
-	ReasonPriceBand              ReasonCode = 13
-	ReasonLeafRefused            ReasonCode = 14
-	ReasonUnknownOrder           ReasonCode = 15
-	ReasonNotOwner               ReasonCode = 16
-	ReasonSessionNotOpen         ReasonCode = 17
-	ReasonSessionAccountMismatch ReasonCode = 18
-	ReasonIngressFull            ReasonCode = 19
-	ReasonSessionLimit           ReasonCode = 20
-	ReasonInvalidClOrdID         ReasonCode = 21
-	ReasonInvalidPrice           ReasonCode = 22
-	ReasonInvalidQuantity        ReasonCode = 23
-	ReasonUnknownOrderRef        ReasonCode = 24
-	ReasonUnsupported            ReasonCode = 25
-	ReasonRunEnded               ReasonCode = 26
-	ReasonNotLoggedOn            ReasonCode = 27
-	ReasonNotAuthorized          ReasonCode = 28
-	ReasonUnknownAccount         ReasonCode = 29
-	ReasonNotExternal            ReasonCode = 30
-	ReasonReduceOnly             ReasonCode = 31
+	ReasonUnknownInstrument       ReasonCode = 0
+	ReasonNotActive               ReasonCode = 1
+	ReasonDuplicateClOrdID        ReasonCode = 2
+	ReasonQuantityOutOfRange      ReasonCode = 3
+	ReasonZeroPrice               ReasonCode = 4
+	ReasonZeroQuantity            ReasonCode = 5
+	ReasonRateLimited             ReasonCode = 6
+	ReasonInsufficientCollateral  ReasonCode = 7
+	ReasonAdmissionOther          ReasonCode = 8
+	ReasonNoOppositePrice         ReasonCode = 9
+	ReasonCollarOverflow          ReasonCode = 10
+	ReasonOrderIDExhausted        ReasonCode = 11
+	ReasonBookRefused             ReasonCode = 12
+	ReasonPriceBand               ReasonCode = 13
+	ReasonLeafRefused             ReasonCode = 14
+	ReasonUnknownOrder            ReasonCode = 15
+	ReasonNotOwner                ReasonCode = 16
+	ReasonSessionNotOpen          ReasonCode = 17
+	ReasonSessionAccountMismatch  ReasonCode = 18
+	ReasonIngressFull             ReasonCode = 19
+	ReasonSessionLimit            ReasonCode = 20
+	ReasonInvalidClOrdID          ReasonCode = 21
+	ReasonInvalidPrice            ReasonCode = 22
+	ReasonInvalidQuantity         ReasonCode = 23
+	ReasonUnknownOrderRef         ReasonCode = 24
+	ReasonUnsupported             ReasonCode = 25
+	ReasonRunEnded                ReasonCode = 26
+	ReasonNotLoggedOn             ReasonCode = 27
+	ReasonNotAuthorized           ReasonCode = 28
+	ReasonUnknownAccount          ReasonCode = 29
+	ReasonNotExternal             ReasonCode = 30
+	ReasonReduceOnly              ReasonCode = 31
+	ReasonPostOnlyWouldCross      ReasonCode = 32
+	ReasonReduceOnlyWouldIncrease ReasonCode = 33
 )
 
-var reasonNames = [32]string{
-	ReasonUnknownInstrument:      "UnknownInstrument",
-	ReasonNotActive:              "NotActive",
-	ReasonDuplicateClOrdID:       "DuplicateClOrdId",
-	ReasonQuantityOutOfRange:     "QuantityOutOfRange",
-	ReasonZeroPrice:              "ZeroPrice",
-	ReasonZeroQuantity:           "ZeroQuantity",
-	ReasonRateLimited:            "RateLimited",
-	ReasonInsufficientCollateral: "InsufficientCollateral",
-	ReasonAdmissionOther:         "AdmissionOther",
-	ReasonNoOppositePrice:        "NoOppositePrice",
-	ReasonCollarOverflow:         "CollarOverflow",
-	ReasonOrderIDExhausted:       "OrderIdExhausted",
-	ReasonBookRefused:            "BookRefused",
-	ReasonPriceBand:              "PriceBand",
-	ReasonLeafRefused:            "LeafRefused",
-	ReasonUnknownOrder:           "UnknownOrder",
-	ReasonNotOwner:               "NotOwner",
-	ReasonSessionNotOpen:         "SessionNotOpen",
-	ReasonSessionAccountMismatch: "SessionAccountMismatch",
-	ReasonIngressFull:            "IngressFull",
-	ReasonSessionLimit:           "SessionLimit",
-	ReasonInvalidClOrdID:         "InvalidClOrdId",
-	ReasonInvalidPrice:           "InvalidPrice",
-	ReasonInvalidQuantity:        "InvalidQuantity",
-	ReasonUnknownOrderRef:        "UnknownOrderRef",
-	ReasonUnsupported:            "Unsupported",
-	ReasonRunEnded:               "RunEnded",
-	ReasonNotLoggedOn:            "NotLoggedOn",
-	ReasonNotAuthorized:          "NotAuthorized",
-	ReasonUnknownAccount:         "UnknownAccount",
-	ReasonNotExternal:            "NotExternal",
-	ReasonReduceOnly:             "ReduceOnly",
+var reasonNames = [34]string{
+	ReasonUnknownInstrument:       "UnknownInstrument",
+	ReasonNotActive:               "NotActive",
+	ReasonDuplicateClOrdID:        "DuplicateClOrdId",
+	ReasonQuantityOutOfRange:      "QuantityOutOfRange",
+	ReasonZeroPrice:               "ZeroPrice",
+	ReasonZeroQuantity:            "ZeroQuantity",
+	ReasonRateLimited:             "RateLimited",
+	ReasonInsufficientCollateral:  "InsufficientCollateral",
+	ReasonAdmissionOther:          "AdmissionOther",
+	ReasonNoOppositePrice:         "NoOppositePrice",
+	ReasonCollarOverflow:          "CollarOverflow",
+	ReasonOrderIDExhausted:        "OrderIdExhausted",
+	ReasonBookRefused:             "BookRefused",
+	ReasonPriceBand:               "PriceBand",
+	ReasonLeafRefused:             "LeafRefused",
+	ReasonUnknownOrder:            "UnknownOrder",
+	ReasonNotOwner:                "NotOwner",
+	ReasonSessionNotOpen:          "SessionNotOpen",
+	ReasonSessionAccountMismatch:  "SessionAccountMismatch",
+	ReasonIngressFull:             "IngressFull",
+	ReasonSessionLimit:            "SessionLimit",
+	ReasonInvalidClOrdID:          "InvalidClOrdId",
+	ReasonInvalidPrice:            "InvalidPrice",
+	ReasonInvalidQuantity:         "InvalidQuantity",
+	ReasonUnknownOrderRef:         "UnknownOrderRef",
+	ReasonUnsupported:             "Unsupported",
+	ReasonRunEnded:                "RunEnded",
+	ReasonNotLoggedOn:             "NotLoggedOn",
+	ReasonNotAuthorized:           "NotAuthorized",
+	ReasonUnknownAccount:          "UnknownAccount",
+	ReasonNotExternal:             "NotExternal",
+	ReasonReduceOnly:              "ReduceOnly",
+	ReasonPostOnlyWouldCross:      "PostOnlyWouldCross",
+	ReasonReduceOnlyWouldIncrease: "ReduceOnlyWouldIncrease",
 }
 
 // String returns the canonical S1 name for the reason code.
@@ -669,6 +673,146 @@ const (
 	InstrumentStatusHalted   InstrumentStatus = 1
 	InstrumentStatusSettling InstrumentStatus = 2
 	InstrumentStatusExpired  InstrumentStatus = 3
+)
+
+// CancelReason identifies why a resting or in-flight order was cancelled.
+type CancelReason uint8
+
+const (
+	CancelReasonRequested           CancelReason = 0
+	CancelReasonIocRemainder        CancelReason = 1
+	CancelReasonEngineAbort         CancelReason = 2
+	CancelReasonResidualRefused     CancelReason = 3
+	CancelReasonSelfTradePrevention CancelReason = 4
+	CancelReasonMassCancel          CancelReason = 5
+	CancelReasonLiquidation         CancelReason = 6
+	CancelReasonAutoDeleverage      CancelReason = 7
+	CancelReasonReplaceRejected     CancelReason = 8
+	CancelReasonSessionClose        CancelReason = 9
+	CancelReasonReduceOnly          CancelReason = 10
+)
+
+// WSString returns the WebSocket JSON representation for a CancelReason.
+func (r CancelReason) WSString() string {
+	switch r {
+	case CancelReasonRequested:
+		return "requested"
+	case CancelReasonIocRemainder:
+		return "iocRemainder"
+	case CancelReasonEngineAbort:
+		return "engineAbort"
+	case CancelReasonResidualRefused:
+		return "residualRefused"
+	case CancelReasonSelfTradePrevention:
+		return "selfTradePrevention"
+	case CancelReasonMassCancel:
+		return "massCancel"
+	case CancelReasonLiquidation:
+		return "liquidation"
+	case CancelReasonAutoDeleverage:
+		return "autoDeleverage"
+	case CancelReasonReplaceRejected:
+		return "replaceRejected"
+	case CancelReasonSessionClose:
+		return "sessionClose"
+	case CancelReasonReduceOnly:
+		return "reduceOnly"
+	default:
+		return fmt.Sprintf("unknownCancelReason(%d)", uint8(r))
+	}
+}
+
+// FIXString returns the FIX Text (58) representation for a CancelReason.
+func (r CancelReason) FIXString() string {
+	switch r {
+	case CancelReasonRequested:
+		return "Requested"
+	case CancelReasonIocRemainder:
+		return "IocRemainder"
+	case CancelReasonEngineAbort:
+		return "EngineAbort"
+	case CancelReasonResidualRefused:
+		return "ResidualRefused"
+	case CancelReasonSelfTradePrevention:
+		return "SelfTradePrevention"
+	case CancelReasonMassCancel:
+		return "MassCancel"
+	case CancelReasonLiquidation:
+		return "Liquidation"
+	case CancelReasonAutoDeleverage:
+		return "AutoDeleverage"
+	case CancelReasonReplaceRejected:
+		return "ReplaceRejected"
+	case CancelReasonSessionClose:
+		return "SessionClose"
+	case CancelReasonReduceOnly:
+		return "ReduceOnly"
+	default:
+		return fmt.Sprintf("UnknownCancelReason(%d)", uint8(r))
+	}
+}
+
+// ExecInst bitflags for SBE NewOrder (101) execInst field.
+const (
+	ExecInstPostOnly   uint8 = 0x01
+	ExecInstReduceOnly uint8 = 0x02
+)
+
+// MassCancelScope identifies the scope of a mass cancel request.
+type MassCancelScope uint8
+
+const (
+	MassCancelScopeAll        MassCancelScope = 0
+	MassCancelScopeInstrument MassCancelScope = 1
+)
+
+// FIXString returns the FIX MassCancelRequestType (530) value ("7" for all, "1" for instrument).
+func (s MassCancelScope) FIXString() string {
+	if s == MassCancelScopeInstrument {
+		return "1"
+	}
+	return "7"
+}
+
+// MassCancelSide identifies the side filter of a mass cancel request.
+type MassCancelSide uint8
+
+const (
+	MassCancelSideBuy  MassCancelSide = 0
+	MassCancelSideSell MassCancelSide = 1
+	MassCancelSideBoth MassCancelSide = 2
+)
+
+// WSString returns the WebSocket/REST side filter ("buy", "sell", or "" for both).
+func (s MassCancelSide) WSString() string {
+	switch s {
+	case MassCancelSideBuy:
+		return "buy"
+	case MassCancelSideSell:
+		return "sell"
+	default:
+		return ""
+	}
+}
+
+// FIXString returns the FIX Side (54) value ("1", "2", or "" for both).
+func (s MassCancelSide) FIXString() string {
+	switch s {
+	case MassCancelSideBuy:
+		return "1"
+	case MassCancelSideSell:
+		return "2"
+	default:
+		return ""
+	}
+}
+
+// MassCancelOutcome identifies the outcome of a mass cancel report.
+type MassCancelOutcome uint8
+
+const (
+	MassCancelOutcomeApplied  MassCancelOutcome = 0
+	MassCancelOutcomeRejected MassCancelOutcome = 1
 )
 
 // APIError represents an HTTP error response from the Xynthex REST gateway.

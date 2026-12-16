@@ -66,6 +66,8 @@ type NewOrderReq struct {
 	OrdType    string        `json:"ordType"`
 	Price      types.Uint128 `json:"price"`
 	Tif        string        `json:"tif"`
+	PostOnly   bool          `json:"postOnly,omitempty"`
+	ReduceOnly bool          `json:"reduceOnly,omitempty"`
 }
 
 // CancelOrderReq cancels a live order by orderId or clOrdId.
@@ -118,6 +120,15 @@ type CancelTriggerReq struct {
 	Type    string    `json:"type"`
 	ReqID   types.U64 `json:"reqId"`
 	ClOrdID types.U64 `json:"clOrdId"`
+}
+
+// MassCancelReq cancels open orders (and optionally triggers) matching the filter.
+type MassCancelReq struct {
+	Type       string    `json:"type"`
+	ReqID      types.U64 `json:"reqId"`
+	Instrument *uint32   `json:"instrument,omitempty"`
+	Side       string    `json:"side,omitempty"`
+	Triggers   bool      `json:"triggers,omitempty"`
 }
 
 // Server -> Client frames.
@@ -443,6 +454,35 @@ type CancelRejectedMsg struct {
 
 func (m *CancelRejectedMsg) MessageType() string { return "cancelRejected" }
 
+// MassCancelReportMsg reports the result of an applied mass cancel request.
+type MassCancelReportMsg struct {
+	Type string `json:"type"`
+	ReportHeader
+	ReqRef            types.U64 `json:"reqRef"`
+	ReqSession        uint32    `json:"reqSession"`
+	Instrument        *uint32   `json:"instrument"`
+	Side              *string   `json:"side"`
+	Triggers          bool      `json:"triggers"`
+	Orders            uint32    `json:"orders"`
+	TriggersCancelled uint32    `json:"triggersCancelled"`
+}
+
+func (m *MassCancelReportMsg) MessageType() string { return "massCancelReport" }
+
+// MassCancelRejectedMsg reports rejection of a mass cancel request.
+type MassCancelRejectedMsg struct {
+	Type string `json:"type"`
+	ReportHeader
+	ReqRef     types.U64 `json:"reqRef"`
+	ReqSession uint32    `json:"reqSession"`
+	Instrument *uint32   `json:"instrument"`
+	Side       *string   `json:"side"`
+	Triggers   bool      `json:"triggers"`
+	Reason     string    `json:"reason"`
+}
+
+func (m *MassCancelRejectedMsg) MessageType() string { return "massCancelRejected" }
+
 // EdgeRejectMsg reports untaped gateway edge rejection of a client frame.
 type EdgeRejectMsg struct {
 	Type    string    `json:"type"`
@@ -717,6 +757,10 @@ func DecodeServerMessage(data []byte) (ServerMessage, error) {
 		target = &ReplaceRejectedMsg{}
 	case "cancelRejected":
 		target = &CancelRejectedMsg{}
+	case "massCancelReport":
+		target = &MassCancelReportMsg{}
+	case "massCancelRejected":
+		target = &MassCancelRejectedMsg{}
 	case "edgeReject":
 		target = &EdgeRejectMsg{}
 	case "replayGap":

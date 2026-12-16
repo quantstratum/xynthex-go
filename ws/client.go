@@ -200,6 +200,12 @@ func (c *Client) CancelTrigger(ctx context.Context, reqID, clOrdID uint64) error
 	})
 }
 
+// MassCancel cancels open orders (and optionally triggers) matching the filter.
+func (c *Client) MassCancel(ctx context.Context, req MassCancelReq) error {
+	req.Type = "massCancel"
+	return c.SendFrame(ctx, req)
+}
+
 // Close cleanly closes the WebSocket connection.
 func (c *Client) Close() error {
 	if c == nil || c.conn == nil {

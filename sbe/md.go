@@ -9,7 +9,7 @@ import (
 	"github.com/quantstratum/xynthex-go/types"
 )
 
-// SBE-MD template IDs (Schema 22617, Version 3, IDs 1..24).
+// SBE-MD template IDs (Schema 22617, Version 4, IDs 1..24).
 const (
 	TemplateMdLogon              uint16 = 1
 	TemplateMdLogonAck           uint16 = 2

@@ -151,12 +151,18 @@ func TestDec128RoundTrip(t *testing.T) {
 }
 
 func TestReasonCodes(t *testing.T) {
-	for code := ReasonCode(0); code <= ReasonReduceOnly; code++ {
+	for code := ReasonCode(0); code <= ReasonReduceOnlyWouldIncrease; code++ {
 		name := code.String()
 		parsed, ok := ParseReasonCode(name)
 		if !ok || parsed != code {
 			t.Fatalf("reason code %d (%q) failed roundtrip: ok=%v parsed=%d", code, name, ok, parsed)
 		}
+	}
+	if ReasonPostOnlyWouldCross.String() != "PostOnlyWouldCross" {
+		t.Fatalf("unexpected ReasonPostOnlyWouldCross name: %q", ReasonPostOnlyWouldCross.String())
+	}
+	if ReasonReduceOnlyWouldIncrease.String() != "ReduceOnlyWouldIncrease" {
+		t.Fatalf("unexpected ReasonReduceOnlyWouldIncrease name: %q", ReasonReduceOnlyWouldIncrease.String())
 	}
 	parsed, ok := ParseReasonCode("InvalidPrice:zero tick")
 	if !ok || parsed != ReasonInvalidPrice {
@@ -166,5 +172,35 @@ func TestReasonCodes(t *testing.T) {
 	rc, ok := apiErr.ReasonCode()
 	if !ok || rc != ReasonNotAuthorized {
 		t.Fatalf("APIError.ReasonCode failed: ok=%v rc=%v", ok, rc)
+	}
+}
+
+func TestV114Enums(t *testing.T) {
+	if CancelReasonReduceOnly != 10 {
+		t.Fatalf("CancelReasonReduceOnly = %d, want 10", CancelReasonReduceOnly)
+	}
+	if CancelReasonReduceOnly.WSString() != "reduceOnly" {
+		t.Fatalf("CancelReasonReduceOnly.WSString() = %q, want reduceOnly", CancelReasonReduceOnly.WSString())
+	}
+	if CancelReasonReduceOnly.FIXString() != "ReduceOnly" {
+		t.Fatalf("CancelReasonReduceOnly.FIXString() = %q, want ReduceOnly", CancelReasonReduceOnly.FIXString())
+	}
+	if ExecInstPostOnly != 0x01 || ExecInstReduceOnly != 0x02 {
+		t.Fatalf("unexpected ExecInst constants: postOnly=0x%02x reduceOnly=0x%02x", ExecInstPostOnly, ExecInstReduceOnly)
+	}
+	if MassCancelScopeAll != 0 || MassCancelScopeAll.FIXString() != "7" {
+		t.Fatalf("unexpected MassCancelScopeAll: %d / %q", MassCancelScopeAll, MassCancelScopeAll.FIXString())
+	}
+	if MassCancelScopeInstrument != 1 || MassCancelScopeInstrument.FIXString() != "1" {
+		t.Fatalf("unexpected MassCancelScopeInstrument: %d / %q", MassCancelScopeInstrument, MassCancelScopeInstrument.FIXString())
+	}
+	if MassCancelSideBuy.WSString() != "buy" || MassCancelSideSell.WSString() != "sell" || MassCancelSideBoth.WSString() != "" {
+		t.Fatalf("unexpected MassCancelSide WSString values")
+	}
+	if MassCancelSideBuy.FIXString() != "1" || MassCancelSideSell.FIXString() != "2" || MassCancelSideBoth.FIXString() != "" {
+		t.Fatalf("unexpected MassCancelSide FIXString values")
+	}
+	if MassCancelOutcomeApplied != 0 || MassCancelOutcomeRejected != 1 {
+		t.Fatalf("unexpected MassCancelOutcome values")
 	}
 }

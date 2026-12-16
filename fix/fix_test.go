@@ -216,3 +216,154 @@ func TestFIXLargeSecurityListFrame(t *testing.T) {
 		t.Fatalf("unexpected SecurityList: reqID=%q count=%d", sl.SecurityReqID, len(sl.Securities))
 	}
 }
+
+func TestFIXV114ExecInstOcoAndMassCancel(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	defer func() {
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+	}()
+
+	errCh := make(chan error, 1)
+	go func() {
+		defer close(errCh)
+		sr := bufio.NewReader(serverConn)
+
+		// 1. Read NewOrderSingle with ExecInst="6 E" and OcoGroup=42
+		f, err := ReadFrame(sr)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		raw, err := Decode(f)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		if raw.MsgType() != MsgNewOrderSingle || raw.GetString(TagExecInst) != "6 E" || raw.GetString(TagOcoGroup) != "42" {
+			errCh <- fmt.Errorf("unexpected NewOrderSingle tags: type=%q execInst=%q oco=%q", raw.MsgType(), raw.GetString(TagExecInst), raw.GetString(TagOcoGroup))
+			return
+		}
+		er, err := Encode(MsgExecutionReport, 1, "XYNTHEX", "ACC7", time.Now().UTC(), []Field{
+			{Tag: TagOrderID, Value: "700"},
+			{Tag: TagClOrdID, Value: "2001"},
+			{Tag: TagExecID, Value: "1"},
+			{Tag: TagExecType, Value: "0"},
+			{Tag: TagOrdStatus, Value: "0"},
+			{Tag: TagExecInst, Value: "6 E"},
+			{Tag: TagOcoGroup, Value: "42"},
+		})
+		if err != nil {
+			errCh <- err
+			return
+		}
+		if _, err := serverConn.Write(er); err != nil {
+			errCh <- err
+			return
+		}
+
+		// 2. Read OrderMassCancelRequest (q)
+		f, err = ReadFrame(sr)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		raw, err = Decode(f)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		if raw.MsgType() != MsgOrderMassCancelRequest ||
+			raw.GetString(TagClOrdID) != "3001" ||
+			raw.GetString(TagMassCancelRequestType) != "1" ||
+			raw.GetString(TagSecurityID) != "5" ||
+			raw.GetString(TagSecurityIDSource) != "8" ||
+			raw.GetString(TagSide) != "1" {
+			errCh <- fmt.Errorf("unexpected MassCancelRequest: %+v", raw.Fields)
+			return
+		}
+		rep, err := Encode(MsgOrderMassCancelReport, 2, "XYNTHEX", "ACC7", time.Now().UTC(), []Field{
+			{Tag: TagClOrdID, Value: "3001"},
+			{Tag: TagOrderID, Value: "NONE"},
+			{Tag: TagMassCancelRequestType, Value: "1"},
+			{Tag: TagMassCancelResponse, Value: "1"},
+			{Tag: TagTotalAffectedOrders, Value: "4"},
+			{Tag: TagSecurityID, Value: "5"},
+			{Tag: TagSecurityIDSource, Value: "8"},
+			{Tag: TagSide, Value: "1"},
+			{Tag: TagTransactTime, Value: "20261216-06:00:00.000"},
+			{Tag: TagAccountSeq, Value: "99"},
+			{Tag: TagOwnerSession, Value: "12"},
+			{Tag: TagAccountReportReqID, Value: "R1"},
+		})
+		if err != nil {
+			errCh <- err
+			return
+		}
+		_, err = serverConn.Write(rep)
+		errCh <- err
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	client := NewClientFromConn(clientConn, DialOptions{AccountID: 7})
+	secID := uint32(5)
+	oco := uint64(42)
+	src := types.TriggerSourceMark
+	if _, err := client.NewOrderSingle(ctx, NewOrderSingleRequest{
+		ClOrdID:       2001,
+		SecurityID:    &secID,
+		Side:          types.SideBuy,
+		OrderQty:      10,
+		OrdType:       "4",
+		Price:         "100.00",
+		StopPx:        "99.50",
+		TimeInForce:   types.TifGTC.FIXString(),
+		ExecInst:      "6 E",
+		TriggerSource: &src,
+		OcoGroup:      &oco,
+	}); err != nil {
+		t.Fatalf("NewOrderSingle: %v", err)
+	}
+	msg, err := client.ReadMessage(ctx)
+	if err != nil {
+		t.Fatalf("ReadMessage ER: %v", err)
+	}
+	er, ok := msg.(*ExecutionReportMessage)
+	if !ok || er.ExecInst != "6 E" || er.OcoGroup != "42" {
+		t.Fatalf("unexpected ER: %#v", msg)
+	}
+
+	buy := types.SideBuy
+	if _, err := client.MassCancelRequest(ctx, OrderMassCancelRequest{
+		ClOrdID:               3001,
+		MassCancelRequestType: "1",
+		SecurityID:            &secID,
+		Side:                  &buy,
+	}); err != nil {
+		t.Fatalf("MassCancelRequest: %v", err)
+	}
+	msg, err = client.ReadMessage(ctx)
+	if err != nil {
+		t.Fatalf("ReadMessage MassCancelReport: %v", err)
+	}
+	mcr, ok := msg.(*OrderMassCancelReportMessage)
+	if !ok ||
+		mcr.ClOrdID != "3001" ||
+		mcr.OrderID != "NONE" ||
+		mcr.MassCancelRequestType != "1" ||
+		mcr.MassCancelResponse != "1" ||
+		mcr.TotalAffectedOrders != "4" ||
+		mcr.SecurityID != "5" ||
+		mcr.SecurityIDSource != "8" ||
+		mcr.Side != "1" ||
+		mcr.AccountSeq != "99" ||
+		mcr.OwnerSession != "12" ||
+		mcr.AccountReportReqID != "R1" {
+		t.Fatalf("unexpected OrderMassCancelReportMessage: %#v", msg)
+	}
+	if err := <-errCh; err != nil {
+		t.Fatalf("server goroutine error: %v", err)
+	}
+}

@@ -248,6 +248,9 @@ func (c *Client) NewOrderSingle(ctx context.Context, req NewOrderSingleRequest) 
 	if req.TriggerSource != nil {
 		fields = append(fields, Field{Tag: TagTriggerSource, Value: req.TriggerSource.FIXString()})
 	}
+	if req.OcoGroup != nil && *req.OcoGroup > 0 {
+		fields = append(fields, Field{Tag: TagOcoGroup, Value: formatUint64(*req.OcoGroup)})
+	}
 	return c.Send(ctx, MsgNewOrderSingle, fields)
 }
 
@@ -322,6 +325,40 @@ func (c *Client) ReplaceOrder(ctx context.Context, req OrderCancelReplaceRequest
 		fields = append(fields, Field{Tag: TagTimeInForce, Value: req.TimeInForce})
 	}
 	return c.Send(ctx, MsgOrderCancelReplaceRequest, fields)
+}
+
+// MassCancelRequest sends OrderMassCancelRequest (35=q).
+func (c *Client) MassCancelRequest(ctx context.Context, req OrderMassCancelRequest) (uint64, error) {
+	ts := req.TransactTime
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	reqType := req.MassCancelRequestType
+	if reqType == "" {
+		if req.Symbol != "" || req.SecurityID != nil {
+			reqType = "1"
+		} else {
+			reqType = "7"
+		}
+	}
+	fields := []Field{
+		{Tag: TagClOrdID, Value: formatUint64(req.ClOrdID)},
+		{Tag: TagMassCancelRequestType, Value: reqType},
+	}
+	if req.Symbol != "" {
+		fields = append(fields, Field{Tag: TagSymbol, Value: req.Symbol})
+	}
+	if req.SecurityID != nil {
+		fields = append(fields,
+			Field{Tag: TagSecurityID, Value: formatUint32(*req.SecurityID)},
+			Field{Tag: TagSecurityIDSource, Value: "8"},
+		)
+	}
+	if req.Side != nil {
+		fields = append(fields, Field{Tag: TagSide, Value: req.Side.FIXString()})
+	}
+	fields = append(fields, Field{Tag: TagTransactTime, Value: FormatUTCTimestamp(ts)})
+	return c.Send(ctx, MsgOrderMassCancelRequest, fields)
 }
 
 // SecurityListRequest sends SecurityListRequest (35=x) with SecurityListRequestType=4.

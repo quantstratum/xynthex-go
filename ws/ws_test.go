@@ -28,6 +28,9 @@ func TestDecodeServerMessages(t *testing.T) {
 		{`{"type":"orderAccepted","acctSeq":"1","seq":"2","index":0,"t":"500","session":42,"replayed":false,"orderId":"99","clOrdId":"1001","instrument":1,"side":"buy","cumQty":"0","cumCash":"0","leaves":"10","status":"open","limit":"10000"}`, "orderAccepted"},
 		{`{"type":"fill","acctSeq":"2","seq":"3","index":0,"t":"501","session":42,"replayed":false,"orderId":"99","clOrdId":"1001","instrument":1,"side":"buy","cumQty":"10","cumCash":"1000000","leaves":"0","status":"filled","tradeId":"7","liquidity":"taker","price":"10000","qty":"10","fee":"500"}`, "fill"},
 		{`{"type":"triggerAccepted","acctSeq":"3","seq":"4","index":0,"t":"502","session":42,"replayed":false,"triggerId":"5","clOrdId":"2001","instrument":1,"side":"sell","qty":"5","source":"mark","op":"atOrBelow","level":"9900","ordType":"market","price":"0","tif":"ioc","reduceOnly":true,"oco":"0"}`, "triggerAccepted"},
+		{`{"type":"orderDone","acctSeq":"4","seq":"5","index":0,"t":"503","session":42,"replayed":false,"orderId":"99","clOrdId":"1001","instrument":1,"side":"buy","cumQty":"0","cumCash":"0","leaves":"0","status":"cancelled","terminal":"cancelled","cancelReason":"reduceOnly"}`, "orderDone"},
+		{`{"type":"massCancelReport","acctSeq":"5","seq":"6","index":0,"t":"504","session":42,"replayed":false,"reqRef":"10","reqSession":42,"instrument":1,"side":"buy","triggers":true,"orders":3,"triggersCancelled":1}`, "massCancelReport"},
+		{`{"type":"massCancelRejected","acctSeq":"6","seq":"7","index":0,"t":"505","session":42,"replayed":false,"reqRef":"11","reqSession":42,"instrument":null,"side":null,"triggers":false,"reason":"NotActive"}`, "massCancelRejected"},
 		{`{"type":"futureExtension","foo":"bar"}`, "futureExtension"},
 	}
 
@@ -93,10 +96,21 @@ func TestWSLoopbackHandshakeAndOrders(t *testing.T) {
 			return
 		}
 		var ord NewOrderReq
-		if err := json.Unmarshal(data, &ord); err != nil || ord.Type != "newOrder" || ord.ClOrdID != 1001 {
+		if err := json.Unmarshal(data, &ord); err != nil || ord.Type != "newOrder" || ord.ClOrdID != 1001 || !ord.PostOnly || !ord.ReduceOnly {
 			return
 		}
 		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"orderAccepted","acctSeq":"1","seq":"1","index":0,"t":"10","session":9,"replayed":false,"orderId":"55","clOrdId":"1001","instrument":1,"side":"buy","cumQty":"0","cumCash":"0","leaves":"10","status":"open","limit":"10000"}`))
+
+		// 5. Expect massCancel
+		_, data, err = conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		var mc MassCancelReq
+		if err := json.Unmarshal(data, &mc); err != nil || mc.Type != "massCancel" || mc.ReqID != 2 || mc.Instrument == nil || *mc.Instrument != 1 || mc.Side != "buy" || !mc.Triggers {
+			return
+		}
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"massCancelReport","acctSeq":"2","seq":"2","index":0,"t":"11","session":9,"replayed":false,"reqRef":"2","reqSession":9,"instrument":1,"side":"buy","triggers":true,"orders":2,"triggersCancelled":1}`))
 	}))
 	defer srv.Close()
 
@@ -149,6 +163,8 @@ func TestWSLoopbackHandshakeAndOrders(t *testing.T) {
 		OrdType:    types.OrdTypeLimit.WSString(),
 		Price:      types.Uint128FromUint64(10000),
 		Tif:        types.TifGTC.WSString(),
+		PostOnly:   true,
+		ReduceOnly: true,
 	})
 	if err != nil {
 		t.Fatalf("NewOrder: %v", err)
@@ -160,5 +176,44 @@ func TestWSLoopbackHandshakeAndOrders(t *testing.T) {
 	acc, ok := msg.(*OrderAcceptedMsg)
 	if !ok || acc.OrderID != 55 || acc.Limit.Lo != 10000 {
 		t.Fatalf("expected *OrderAcceptedMsg(55), got %#v", msg)
+	}
+
+	inst := uint32(1)
+	if err := client.MassCancel(ctx, MassCancelReq{
+		ReqID:      2,
+		Instrument: &inst,
+		Side:       types.SideBuy.WSString(),
+		Triggers:   true,
+	}); err != nil {
+		t.Fatalf("MassCancel: %v", err)
+	}
+	msg, err = client.ReadMessage(ctx)
+	if err != nil {
+		t.Fatalf("ReadMessage massCancelReport: %v", err)
+	}
+	mcr, ok := msg.(*MassCancelReportMsg)
+	if !ok || mcr.Orders != 2 || mcr.TriggersCancelled != 1 || mcr.Instrument == nil || *mcr.Instrument != 1 || mcr.Side == nil || *mcr.Side != "buy" {
+		t.Fatalf("expected *MassCancelReportMsg, got %#v", msg)
+	}
+}
+
+func TestWSNewOrderOmitsDefaultFlags(t *testing.T) {
+	raw, err := json.Marshal(NewOrderReq{
+		Type:       "newOrder",
+		ReqID:      1,
+		ClOrdID:    10,
+		Instrument: 1,
+		Side:       "buy",
+		Qty:        5,
+		OrdType:    "limit",
+		Price:      types.Uint128FromUint64(100),
+		Tif:        "gtc",
+	})
+	if err != nil {
+		t.Fatalf("marshal NewOrderReq: %v", err)
+	}
+	s := string(raw)
+	if strings.Contains(s, "postOnly") || strings.Contains(s, "reduceOnly") {
+		t.Fatalf("expected postOnly/reduceOnly omitted when false, got %s", s)
 	}
 }

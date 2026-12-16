@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 
 // Package rest implements a typed, context-aware HTTP client for the Xynthex
-// read-only REST API (/api/v1/*) and public /auth/config discovery endpoint.
+// REST API (/api/v1/*) covering market data, order entry, triggers, fills,
+// session management, and the public /auth/config discovery endpoint.
 package rest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -82,16 +84,27 @@ type apiErrorBody struct {
 	Reason string `json:"reason"`
 }
 
-func (c *Client) getJSON(ctx context.Context, path string, query url.Values, auth bool, out any) error {
+func (c *Client) doJSON(ctx context.Context, method, path string, query url.Values, auth bool, reqBody any, out any) error {
 	fullURL := c.baseURL + path
 	if len(query) > 0 {
 		fullURL += "?" + query.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
+	var bodyReader io.Reader
+	if reqBody != nil {
+		payload, err := json.Marshal(reqBody)
+		if err != nil {
+			return fmt.Errorf("encode request %s %s: %w", method, path, err)
+		}
+		bodyReader = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
 	if err != nil {
-		return fmt.Errorf("create request %s: %w", path, err)
+		return fmt.Errorf("create request %s %s: %w", method, path, err)
 	}
 	req.Header.Set("Accept", "application/json")
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if c.userAgent != "" {
 		req.Header.Set("User-Agent", c.userAgent)
 	}
@@ -101,7 +114,7 @@ func (c *Client) getJSON(ctx context.Context, path string, query url.Values, aut
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("http get %s: %w", path, err)
+		return fmt.Errorf("http %s %s: %w", strings.ToLower(method), path, err)
 	}
 	defer func() {
 		_ = resp.Body.Close()
@@ -109,7 +122,7 @@ func (c *Client) getJSON(ctx context.Context, path string, query url.Values, aut
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return fmt.Errorf("read response %s: %w", path, err)
+		return fmt.Errorf("read response %s %s: %w", method, path, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var eb apiErrorBody
@@ -131,9 +144,13 @@ func (c *Client) getJSON(ctx context.Context, path string, query url.Values, aut
 		return nil
 	}
 	if err := json.Unmarshal(body, out); err != nil {
-		return fmt.Errorf("decode response %s: %w", path, err)
+		return fmt.Errorf("decode response %s %s: %w", method, path, err)
 	}
 	return nil
+}
+
+func (c *Client) getJSON(ctx context.Context, path string, query url.Values, auth bool, out any) error {
+	return c.doJSON(ctx, http.MethodGet, path, query, auth, nil, out)
 }
 
 // AuthConfig fetches the public endpoint discovery document (GET /auth/config).
@@ -303,6 +320,160 @@ func (c *Client) Triggers(ctx context.Context) (*TriggersAnswer, error) {
 func (c *Client) Equity(ctx context.Context) (*EquityAnswer, error) {
 	var out EquityAnswer
 	if err := c.getJSON(ctx, "/api/v1/equity", nil, true, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Orders lists open orders for the authenticated account (GET /api/v1/orders).
+func (c *Client) Orders(ctx context.Context) (*OrdersAnswer, error) {
+	var out OrdersAnswer
+	if err := c.getJSON(ctx, "/api/v1/orders", nil, true, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PlaceOrder submits a new order (POST /api/v1/orders, accepting HTTP 200 or 202).
+func (c *Client) PlaceOrder(ctx context.Context, body NewOrderBody) (*OrderAnswer, error) {
+	var out OrderAnswer
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/orders", nil, true, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// MassCancelOrders cancels open orders (and optionally triggers) matching query filters (DELETE /api/v1/orders).
+func (c *Client) MassCancelOrders(ctx context.Context, query *MassCancelQuery) (*MassCancelAnswer, error) {
+	q := url.Values{}
+	if query != nil {
+		if query.Instrument != nil {
+			q.Set("instrument", strconv.FormatUint(uint64(*query.Instrument), 10))
+		}
+		if query.Side != "" {
+			q.Set("side", query.Side)
+		}
+		if query.Triggers != nil {
+			q.Set("triggers", strconv.FormatBool(*query.Triggers))
+		}
+	}
+	var out MassCancelAnswer
+	if err := c.doJSON(ctx, http.MethodDelete, "/api/v1/orders", q, true, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// OrderByID fetches an order and its reports by exchange orderId (GET /api/v1/orders/{orderId}).
+func (c *Client) OrderByID(ctx context.Context, orderID uint64) (*OrderView, error) {
+	path := "/api/v1/orders/" + strconv.FormatUint(orderID, 10)
+	var out OrderView
+	if err := c.getJSON(ctx, path, nil, true, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ReplaceOrderByID replaces an open order by exchange orderId (PUT /api/v1/orders/{orderId}).
+func (c *Client) ReplaceOrderByID(ctx context.Context, orderID uint64, body ReplaceBody) (*OrderAnswer, error) {
+	path := "/api/v1/orders/" + strconv.FormatUint(orderID, 10)
+	var out OrderAnswer
+	if err := c.doJSON(ctx, http.MethodPut, path, nil, true, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CancelOrderByID cancels an open order by exchange orderId (DELETE /api/v1/orders/{orderId}).
+func (c *Client) CancelOrderByID(ctx context.Context, orderID uint64) (*OrderAnswer, error) {
+	path := "/api/v1/orders/" + strconv.FormatUint(orderID, 10)
+	var out OrderAnswer
+	if err := c.doJSON(ctx, http.MethodDelete, path, nil, true, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// OrderByClientID fetches an order and its reports by client clOrdId (GET /api/v1/client-orders/{clOrdId}).
+func (c *Client) OrderByClientID(ctx context.Context, clOrdID uint64) (*OrderView, error) {
+	path := "/api/v1/client-orders/" + strconv.FormatUint(clOrdID, 10)
+	var out OrderView
+	if err := c.getJSON(ctx, path, nil, true, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ReplaceOrderByClientID replaces an open order by client clOrdId (PUT /api/v1/client-orders/{clOrdId}).
+func (c *Client) ReplaceOrderByClientID(ctx context.Context, clOrdID uint64, body ReplaceBody) (*OrderAnswer, error) {
+	path := "/api/v1/client-orders/" + strconv.FormatUint(clOrdID, 10)
+	var out OrderAnswer
+	if err := c.doJSON(ctx, http.MethodPut, path, nil, true, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CancelOrderByClientID cancels an open order by client clOrdId (DELETE /api/v1/client-orders/{clOrdId}).
+func (c *Client) CancelOrderByClientID(ctx context.Context, clOrdID uint64) (*OrderAnswer, error) {
+	path := "/api/v1/client-orders/" + strconv.FormatUint(clOrdID, 10)
+	var out OrderAnswer
+	if err := c.doJSON(ctx, http.MethodDelete, path, nil, true, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PlaceTrigger submits a conditional trigger order (POST /api/v1/triggers).
+func (c *Client) PlaceTrigger(ctx context.Context, body PlaceTriggerBody) (*OrderAnswer, error) {
+	var out OrderAnswer
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/triggers", nil, true, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CancelTrigger cancels an open trigger order by client clOrdId (DELETE /api/v1/triggers/{clOrdId}).
+func (c *Client) CancelTrigger(ctx context.Context, clOrdID uint64) (*OrderAnswer, error) {
+	path := "/api/v1/triggers/" + strconv.FormatUint(clOrdID, 10)
+	var out OrderAnswer
+	if err := c.doJSON(ctx, http.MethodDelete, path, nil, true, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Fills fetches account fill history (GET /api/v1/fills).
+func (c *Client) Fills(ctx context.Context, query *FillsQuery) (*FillsAnswer, error) {
+	q := url.Values{}
+	if query != nil {
+		if query.From != nil {
+			q.Set("from", strconv.FormatUint(*query.From, 10))
+		}
+		if query.Limit != nil {
+			q.Set("limit", strconv.FormatUint(uint64(*query.Limit), 10))
+		}
+	}
+	var out FillsAnswer
+	if err := c.getJSON(ctx, "/api/v1/fills", q, true, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Session fetches the active REST order-entry session (GET /api/v1/session).
+func (c *Client) Session(ctx context.Context) (*SessionAnswer, error) {
+	var out SessionAnswer
+	if err := c.getJSON(ctx, "/api/v1/session", nil, true, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CloseSession closes the active REST order-entry session (DELETE /api/v1/session).
+func (c *Client) CloseSession(ctx context.Context) (*SessionAnswer, error) {
+	var out SessionAnswer
+	if err := c.doJSON(ctx, http.MethodDelete, "/api/v1/session", nil, true, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
