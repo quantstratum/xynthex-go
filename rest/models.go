@@ -18,6 +18,17 @@ type AuthConfig struct {
 	SBEOEEndpoint string `json:"sbeOeEndpoint"`
 }
 
+// HistoryStatus describes the persistent history store's writer status.
+type HistoryStatus struct {
+	State          string     `json:"state"`
+	Written        types.U64  `json:"written"`
+	Dropped        types.U64  `json:"dropped"`
+	Skipped        types.U64  `json:"skipped"`
+	RestartStreak  types.U64  `json:"restartStreak"`
+	Failed         *string    `json:"failed"`
+	AccountDropped *types.U64 `json:"accountDropped,omitempty"`
+}
+
 // StatusAnswer is returned by GET /api/v1/status.
 type StatusAnswer struct {
 	RunID              string          `json:"runId"`
@@ -34,7 +45,29 @@ type StatusAnswer struct {
 	VerifyUnverifiable *uint64         `json:"verifyUnverifiable,omitempty"`
 	WaitingFor         string          `json:"waitingFor,omitempty"`
 	WaitingOn          string          `json:"waitingOn,omitempty"`
-	History            json.RawMessage `json:"history,omitempty"`
+	History            *HistoryStatus  `json:"history,omitempty"`
+}
+
+// RunRow describes a historical or active exchange run returned by GET /api/v1/runs.
+type RunRow struct {
+	RunID     string     `json:"runId"`
+	Status    string     `json:"status"`
+	StartWall types.U64  `json:"startWall"`
+	EndWall   *types.U64 `json:"endWall"`
+	StartT    types.U64  `json:"startT"`
+	EndT      *types.U64 `json:"endT"`
+}
+
+// RunsParams carries optional query parameters for GET /api/v1/runs.
+type RunsParams struct {
+	Before *uint64
+	Limit  *uint32
+}
+
+// RunsAnswer is returned by GET /api/v1/runs.
+type RunsAnswer struct {
+	Runs []RunRow   `json:"runs"`
+	Next *types.U64 `json:"next"`
 }
 
 // RunAnswer is returned by GET /api/v1/run.
@@ -102,6 +135,7 @@ type PastInstrument struct {
 
 // InstrumentsAnswer is returned by GET /api/v1/instruments.
 type InstrumentsAnswer struct {
+	RunID       string                 `json:"runId,omitempty"`
 	DefSeq      types.U64              `json:"defSeq"`
 	Instruments []InstrumentDefinition `json:"instruments"`
 	Past        []PastInstrument       `json:"past,omitempty"`
@@ -384,7 +418,8 @@ type OrdersAnswer struct {
 // NewOrderBody is the request body for POST /api/v1/orders.
 type NewOrderBody struct {
 	ClOrdID    types.U64      `json:"clOrdId"`
-	Instrument uint32         `json:"instrument"`
+	Instrument *uint32        `json:"instrument,omitempty"`
+	Symbol     string         `json:"symbol,omitempty"`
 	Side       string         `json:"side"`
 	Qty        types.U64      `json:"qty"`
 	OrdType    string         `json:"ordType"`
@@ -456,10 +491,12 @@ type FillsQuery struct {
 	From  *uint64
 	Limit *uint32
 	ADL   *bool
+	RunID string
 }
 
 // FillsAnswer is returned by GET /api/v1/fills.
 type FillsAnswer struct {
+	RunID   string            `json:"runId,omitempty"`
 	Fills   []json.RawMessage `json:"fills"`
 	Through types.U64         `json:"through"`
 	Latest  types.U64         `json:"latest"`
@@ -501,6 +538,7 @@ type SettledRow struct {
 	Lots       types.I64    `json:"lots"`
 	Price      string       `json:"price"`
 	Cash       types.Int128 `json:"cash"`
+	AtRunStart string       `json:"atRunStart,omitempty"`
 }
 
 // Greeks holds first- and second-order option sensitivities as exact decimal strings.
@@ -545,14 +583,23 @@ type PositionView struct {
 	Greeks     *PositionGreeks `json:"greeks,omitempty"`
 }
 
+// AccountPreviousRun summarizes realised PnL, fees, and funding from the previous run.
+type AccountPreviousRun struct {
+	RunID    string       `json:"runId"`
+	Realised types.Int128 `json:"realised"`
+	Fees     types.Int128 `json:"fees"`
+	Funding  types.Int128 `json:"funding"`
+}
+
 // AccountAnswer is returned by GET /api/v1/account.
 type AccountAnswer struct {
-	Seq           types.U64         `json:"seq"`
-	T             types.U64         `json:"t"`
-	PositionCount uint64            `json:"positionCount"`
-	Collateral    *CollateralTotals `json:"collateral"`
-	Liquidation   *Liquidation      `json:"liquidation"`
-	Settled       []SettledRow      `json:"settled"`
+	Seq           types.U64           `json:"seq"`
+	T             types.U64           `json:"t"`
+	PositionCount uint64              `json:"positionCount"`
+	Collateral    *CollateralTotals   `json:"collateral"`
+	Liquidation   *Liquidation        `json:"liquidation"`
+	Settled       []SettledRow        `json:"settled"`
+	PreviousRun   *AccountPreviousRun `json:"previousRun,omitempty"`
 }
 
 // PositionsParams carries optional query parameters for GET /api/v1/positions.

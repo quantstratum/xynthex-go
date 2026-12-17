@@ -16,7 +16,7 @@ import (
 
 // XynthexServerVersion is the target Xynthex server release that this client
 // version is built and verified against.
-const XynthexServerVersion = "1.2.1"
+const XynthexServerVersion = "1.2.12"
 
 // Default production endpoints for Xynthex gateways (all TLS).
 const (
@@ -696,6 +696,8 @@ const (
 	CancelReasonReplaceRejected     CancelReason = 8
 	CancelReasonSessionClose        CancelReason = 9
 	CancelReasonReduceOnly          CancelReason = 10
+	CancelReasonExpired             CancelReason = 11
+	CancelReasonPriceBand           CancelReason = 12
 )
 
 // WSString returns the WebSocket JSON representation for a CancelReason.
@@ -723,6 +725,10 @@ func (r CancelReason) WSString() string {
 		return "sessionClose"
 	case CancelReasonReduceOnly:
 		return "reduceOnly"
+	case CancelReasonExpired:
+		return "expired"
+	case CancelReasonPriceBand:
+		return "priceBand"
 	default:
 		return fmt.Sprintf("unknownCancelReason(%d)", uint8(r))
 	}
@@ -753,6 +759,10 @@ func (r CancelReason) FIXString() string {
 		return "SessionClose"
 	case CancelReasonReduceOnly:
 		return "ReduceOnly"
+	case CancelReasonExpired:
+		return "Expired"
+	case CancelReasonPriceBand:
+		return "PriceBand"
 	default:
 		return fmt.Sprintf("UnknownCancelReason(%d)", uint8(r))
 	}

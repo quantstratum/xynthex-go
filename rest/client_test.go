@@ -292,10 +292,11 @@ func TestRESTOrderEntryTriggersFillsAndSession(t *testing.T) {
 		t.Fatalf("Orders failed: %+v err=%v", orders, err)
 	}
 
+	instID := uint32(1)
 	px := types.Uint128FromUint64(10000)
 	placed, err := c.PlaceOrder(ctx, NewOrderBody{
 		ClOrdID:    1001,
-		Instrument: 1,
+		Instrument: &instID,
 		Side:       types.SideBuy.WSString(),
 		Qty:        10,
 		OrdType:    types.OrdTypeLimit.WSString(),
@@ -543,5 +544,175 @@ func TestRESTAccountPositionsFillsADLAndErrorDetail(t *testing.T) {
 	fills, err := c.Fills(ctx, &FillsQuery{ADL: &adl})
 	if err != nil || len(fills.Fills) != 1 || fills.Through != 30 {
 		t.Fatalf("Fills(adl=true) failed: %+v err=%v", fills, err)
+	}
+}
+
+func TestRESTV1212Additions(t *testing.T) {
+	const testToken = "test-v1212-token"
+	mux := http.NewServeMux()
+
+	requireAuth := func(h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer "+testToken {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"reason":"NotAuthorized"}`))
+				return
+			}
+			h(w, r)
+		}
+	}
+
+	mux.HandleFunc("/api/v1/status", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{
+			"runId":"run-2",
+			"phase":"running",
+			"sealed":false,
+			"history":{
+				"state":"running",
+				"written":"100",
+				"dropped":"0",
+				"skipped":"1",
+				"restartStreak":"0",
+				"failed":null,
+				"accountDropped":"3"
+			}
+		}`))
+	})
+
+	mux.HandleFunc("/api/v1/runs", requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("before") != "1700000500" || r.URL.Query().Get("limit") != "10" {
+			t.Errorf("unexpected runs query: %s", r.URL.RawQuery)
+		}
+		_, _ = w.Write([]byte(`{
+			"runs":[
+				{"runId":"run-2","status":"running","startWall":"1700000100","endWall":null,"startT":"0","endT":null},
+				{"runId":"run-1","status":"ended","startWall":"1699900000","endWall":"1700000000","startT":"0","endT":"86400000000000"}
+			],
+			"next":"1699900000"
+		}`))
+	}))
+
+	mux.HandleFunc("/api/v1/instruments", requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"runId":"run-2","defSeq":"1","instruments":[],"feedSeq":"10","releaseT":"100"}`))
+	}))
+
+	mux.HandleFunc("/api/v1/orders", requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var raw map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if _, hasInst := raw["instrument"]; hasInst {
+			t.Errorf("expected instrument to be omitted when symbol is used, got %v", raw["instrument"])
+		}
+		if raw["symbol"] != "XYZ-PERP" {
+			t.Errorf("expected symbol=XYZ-PERP, got %v", raw["symbol"])
+		}
+		_, _ = w.Write([]byte(`{"outcome":"accepted","orderId":"701","clOrdId":"3001","status":"new","cumQty":"0","leaves":"5","reports":[]}`))
+	}))
+
+	mux.HandleFunc("/api/v1/fills", requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("runId") == "unknown-run" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"reason":"UnknownRun"}`))
+			return
+		}
+		if r.URL.Query().Get("runId") != "run-1" {
+			t.Errorf("expected runId=run-1, got %q", r.URL.Query().Get("runId"))
+		}
+		_, _ = w.Write([]byte(`{"runId":"run-1","fills":[{"tradeId":"42"}],"through":"10","latest":"10"}`))
+	}))
+
+	mux.HandleFunc("/api/v1/account", requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{
+			"seq":"15",
+			"t":"1700000200",
+			"positionCount":1,
+			"collateral":null,
+			"liquidation":null,
+			"settled":[{"seq":"1","t":"0","instrument":0,"lots":"5","price":"101.25","cash":"50000","atRunStart":"XYZ-20270107-1000-C"}],
+			"previousRun":{"runId":"run-1","realised":"120000","fees":"-5000","funding":"2500"}
+		}`))
+	}))
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	ctx := context.Background()
+	c := NewClient(WithBaseURL(srv.URL), WithToken(testToken), WithHTTPClient(srv.Client()))
+
+	st, err := c.Status(ctx)
+	if err != nil {
+		t.Fatalf("Status failed: %v", err)
+	}
+	if st.History == nil || st.History.State != "running" || st.History.Written != 100 ||
+		st.History.AccountDropped == nil || *st.History.AccountDropped != 3 {
+		t.Fatalf("unexpected StatusAnswer.History: %+v", st.History)
+	}
+
+	before := uint64(1700000500)
+	lim := uint32(10)
+	runs, err := c.Runs(ctx, &RunsParams{Before: &before, Limit: &lim})
+	if err != nil {
+		t.Fatalf("Runs failed: %v", err)
+	}
+	if len(runs.Runs) != 2 || runs.Next == nil || *runs.Next != 1699900000 {
+		t.Fatalf("unexpected RunsAnswer: %+v", runs)
+	}
+	if runs.Runs[0].RunID != "run-2" || runs.Runs[0].Status != "running" || runs.Runs[0].EndWall != nil || runs.Runs[0].EndT != nil {
+		t.Fatalf("unexpected running RunRow: %+v", runs.Runs[0])
+	}
+	if runs.Runs[1].RunID != "run-1" || runs.Runs[1].Status != "ended" ||
+		runs.Runs[1].EndWall == nil || *runs.Runs[1].EndWall != 1700000000 ||
+		runs.Runs[1].EndT == nil || *runs.Runs[1].EndT != 86400000000000 {
+		t.Fatalf("unexpected ended RunRow: %+v", runs.Runs[1])
+	}
+
+	insts, err := c.Instruments(ctx, "")
+	if err != nil || insts.RunID != "run-2" {
+		t.Fatalf("Instruments runId failed: %+v err=%v", insts, err)
+	}
+
+	px := types.Uint128FromUint64(10500)
+	placed, err := c.PlaceOrder(ctx, NewOrderBody{
+		ClOrdID: 3001,
+		Symbol:  "XYZ-PERP",
+		Side:    types.SideBuy.WSString(),
+		Qty:     5,
+		OrdType: types.OrdTypeLimit.WSString(),
+		Price:   &px,
+		Tif:     types.TifGTC.WSString(),
+	})
+	if err != nil || placed.Outcome != "accepted" || placed.OrderID == nil || *placed.OrderID != 701 {
+		t.Fatalf("PlaceOrder by symbol failed: %+v err=%v", placed, err)
+	}
+
+	fills, err := c.Fills(ctx, &FillsQuery{RunID: "run-1"})
+	if err != nil || fills.RunID != "run-1" || len(fills.Fills) != 1 {
+		t.Fatalf("Fills(runId=run-1) failed: %+v err=%v", fills, err)
+	}
+
+	_, err = c.Fills(ctx, &FillsQuery{RunID: "unknown-run"})
+	var apiErr *types.APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound || apiErr.Reason != "UnknownRun" {
+		t.Fatalf("expected 404 UnknownRun APIError, got %v", err)
+	}
+
+	acct, err := c.Account(ctx)
+	if err != nil {
+		t.Fatalf("Account failed: %v", err)
+	}
+	if len(acct.Settled) != 1 || acct.Settled[0].AtRunStart != "XYZ-20270107-1000-C" || acct.Settled[0].Instrument != 0 {
+		t.Fatalf("unexpected AccountAnswer.Settled: %+v", acct.Settled)
+	}
+	if acct.PreviousRun == nil || acct.PreviousRun.RunID != "run-1" ||
+		acct.PreviousRun.Realised.String() != "120000" ||
+		acct.PreviousRun.Fees.String() != "-5000" ||
+		acct.PreviousRun.Funding.String() != "2500" {
+		t.Fatalf("unexpected AccountAnswer.PreviousRun: %+v", acct.PreviousRun)
 	}
 }

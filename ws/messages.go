@@ -668,6 +668,7 @@ type SettledMsg struct {
 	Instrument uint32       `json:"instrument"`
 	Cash       types.Int128 `json:"cash"`
 	Position   types.I64    `json:"position,omitempty"`
+	AtRunStart string       `json:"atRunStart,omitempty"`
 }
 
 func (m *SettledMsg) MessageType() string { return "settled" }

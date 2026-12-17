@@ -193,6 +193,24 @@ func (c *Client) Run(ctx context.Context) (*RunAnswer, error) {
 	return &out, nil
 }
 
+// Runs lists exchange runs with optional cursor pagination (GET /api/v1/runs).
+func (c *Client) Runs(ctx context.Context, params *RunsParams) (*RunsAnswer, error) {
+	q := url.Values{}
+	if params != nil {
+		if params.Before != nil {
+			q.Set("before", strconv.FormatUint(*params.Before, 10))
+		}
+		if params.Limit != nil {
+			q.Set("limit", strconv.FormatUint(uint64(*params.Limit), 10))
+		}
+	}
+	var out RunsAnswer
+	if err := c.getJSON(ctx, "/api/v1/runs", q, true, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // Instruments lists instruments (GET /api/v1/instruments).
 // Pass status as "", "active", or "all".
 func (c *Client) Instruments(ctx context.Context, status string) (*InstrumentsAnswer, error) {
@@ -459,6 +477,9 @@ func (c *Client) Fills(ctx context.Context, query *FillsQuery) (*FillsAnswer, er
 		}
 		if query.ADL != nil {
 			q.Set("adl", strconv.FormatBool(*query.ADL))
+		}
+		if query.RunID != "" {
+			q.Set("runId", query.RunID)
 		}
 	}
 	var out FillsAnswer

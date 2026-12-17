@@ -151,8 +151,8 @@ func TestDec128RoundTrip(t *testing.T) {
 }
 
 func TestReasonCodes(t *testing.T) {
-	if XynthexServerVersion != "1.2.1" {
-		t.Fatalf("XynthexServerVersion = %q, want 1.2.1", XynthexServerVersion)
+	if XynthexServerVersion != "1.2.12" {
+		t.Fatalf("XynthexServerVersion = %q, want 1.2.12", XynthexServerVersion)
 	}
 	for code := ReasonCode(0); code <= ReasonUnknownPosition; code++ {
 		name := code.String()
@@ -216,5 +216,26 @@ func TestV114Enums(t *testing.T) {
 	}
 	if MassCancelOutcomeApplied != 0 || MassCancelOutcomeRejected != 1 {
 		t.Fatalf("unexpected MassCancelOutcome values")
+	}
+}
+
+func TestV1212CancelReasons(t *testing.T) {
+	if CancelReasonExpired != 11 {
+		t.Fatalf("CancelReasonExpired = %d, want 11", CancelReasonExpired)
+	}
+	if CancelReasonExpired.WSString() != "expired" {
+		t.Fatalf("CancelReasonExpired.WSString() = %q, want expired", CancelReasonExpired.WSString())
+	}
+	if CancelReasonExpired.FIXString() != "Expired" {
+		t.Fatalf("CancelReasonExpired.FIXString() = %q, want Expired", CancelReasonExpired.FIXString())
+	}
+	if CancelReasonPriceBand != 12 {
+		t.Fatalf("CancelReasonPriceBand = %d, want 12", CancelReasonPriceBand)
+	}
+	if CancelReasonPriceBand.WSString() != "priceBand" {
+		t.Fatalf("CancelReasonPriceBand.WSString() = %q, want priceBand", CancelReasonPriceBand.WSString())
+	}
+	if CancelReasonPriceBand.FIXString() != "PriceBand" {
+		t.Fatalf("CancelReasonPriceBand.FIXString() = %q, want PriceBand", CancelReasonPriceBand.FIXString())
 	}
 }
