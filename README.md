@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Go Reference](https://pkg.go.dev/badge/github.com/quantstratum/xynthex-go.svg)](https://pkg.go.dev/github.com/quantstratum/xynthex-go)
 [![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-go)](https://github.com/quantstratum/xynthex-go/releases)
-[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.12-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.12)
+[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.20-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.20)
 [![Go](https://img.shields.io/badge/go-1.27%2B-00ADD8.svg)](./go.mod)
 [![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-go.svg)](https://github.com/quantstratum/xynthex-go/stargazers)
 [![Issues](https://img.shields.io/github/issues/quantstratum/xynthex-go.svg)](https://github.com/quantstratum/xynthex-go/issues)
@@ -22,6 +22,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 | `xynthex-go` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
 |---|---|---|---|---|
+| `v0.5.x` | `1.2.20` | `1.2.20` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `v0.4.x` | `1.2.12` | `1.2.12` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `v0.3.x` | `1.2.1` | `1.2.1` (23 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `v0.2.x` | `1.1.4` | `1.1.4` (20 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
@@ -29,9 +30,9 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 ## Key Features
 
-- **Complete Coverage of All Five TLS Gateways (Xynthex v1.2.12)**:
+- **Complete Coverage of All Five TLS Gateways (Xynthex v1.2.20)**:
   - **REST (`rest`)**: Typed client for public endpoint discovery (`/auth/config`), venue status (including typed `HistoryStatus` with `AccountDropped`), OpenAPI 3.1.0 schema, run history (`Runs` via `GET /api/v1/runs`), instruments (with `RunID`), L2 books, trades, OHLCV candles, index series, marks, funding, account summary (`Account` via `GET /api/v1/account`, including `PreviousRun` and `SettledRow.AtRunStart`), open positions and option Greeks (`Positions` via `GET /api/v1/positions`, `Position` via `GET /api/v1/positions/{positionId}`), account equity, REST order entry (`GET`/`POST`/`PUT`/`DELETE /api/v1/orders`, `/api/v1/client-orders`, supporting either `Instrument` or `Symbol` on `NewOrderBody`), mass cancel, trigger placement/cancellation, fills (including `FillsQuery.ADL` and `FillsQuery.RunID` filtering), and session management.
-  - **WebSocket (`ws`)**: Full-duplex JSON streaming for L2 snapshots/deltas, trades, reference feeds, definitions, account state (including per-position snapshots in `collateral` and `accountSnapshot.collateral`), order entry (including `postOnly` and `reduceOnly`), mass cancel (`massCancel`, `massCancelReport`, `massCancelRejected`), conditional triggers, and execution report replay.
+  - **WebSocket (`ws`)**: Full-duplex JSON streaming for L2 snapshots/deltas, trades, reference feeds, definitions, account state (including per-position snapshots in `collateral` and `accountSnapshot.collateral`), order entry (including `postOnly`, `reduceOnly`, and session takeover via `OpenSessionWithTakeover` / `types.WSCloseReasonTakenOver`), mass cancel (`massCancel`, `massCancelReport`, `massCancelRejected`), conditional triggers, and execution report replay.
   - **FIX 4.4 (`fix`)**: Wire-exact `SOH` (`0x01`) codec with BodyLength (`9`) and CheckSum (`10`) validation, dynamic `SenderCompID` (`ACC<account_id>`), session lifecycle (`A`, `5`, `0`, `1`), orders (`D`, `F`, `G`) with `ExecInst (18)` (`6`, `E`, `6 E`) and `OcoGroup (20021)`, mass cancel (`q`, `r`), security list (`x`), and account report replay (`U1`).
   - **SBE Market Data (`sbe.MdClient`)**: Low-latency binary market data over 4-byte little-endian length framing and SBE 1.0 (schema `22617` v4, templates `1..24`).
   - **SBE Order Entry / FIXP (`sbe.OeClient`)**: Binary order entry, mass cancel, and trigger management over 6-byte big-endian SOFH (`0xEB50`), FIXP session layer (schema `2748` v0), and SBE 1.0 application templates (`100..130`, schema `22617` v4).
@@ -113,7 +114,7 @@ Handshake responses across every gateway (`rest.RunAnswer`, `ws.WelcomeMsg`, `fi
 Requires **Go 1.27** or newer (matching [`go.mod`](./go.mod)):
 
 ```sh
-go get github.com/quantstratum/xynthex-go@v0.4.0
+go get github.com/quantstratum/xynthex-go@v0.5.0
 ```
 
 ## Quick Start

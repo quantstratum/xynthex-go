@@ -16,7 +16,7 @@ import (
 
 // XynthexServerVersion is the target Xynthex server release that this client
 // version is built and verified against.
-const XynthexServerVersion = "1.2.12"
+const XynthexServerVersion = "1.2.20"
 
 // Default production endpoints for Xynthex gateways (all TLS).
 const (
@@ -829,6 +829,13 @@ type MassCancelOutcome uint8
 const (
 	MassCancelOutcomeApplied  MassCancelOutcome = 0
 	MassCancelOutcomeRejected MassCancelOutcome = 1
+)
+
+// WebSocket SessionClosed closeReason values.
+const (
+	// WSCloseReasonTakenOver indicates the order-entry session was closed
+	// because another connection opened a session with takeover enabled.
+	WSCloseReasonTakenOver = "takenOver"
 )
 
 // APIError represents an HTTP error response from the Xynthex REST gateway.

@@ -246,3 +246,97 @@ func TestWSCollateralPositionsDecode(t *testing.T) {
 		t.Fatalf("unexpected AccountSnapshotMsg.Collateral: %+v", snap.Collateral)
 	}
 }
+
+func TestWSOpenSessionTakeoverAndSessionClosed(t *testing.T) {
+	noTakeover, err := json.Marshal(OpenSessionReq{
+		Type: "openSession",
+		ID:   1,
+		Cod:  types.CodOn.WSString(),
+	})
+	if err != nil {
+		t.Fatalf("marshal OpenSessionReq(takeover=false): %v", err)
+	}
+	if strings.Contains(string(noTakeover), "takeover") {
+		t.Fatalf("expected takeover omitted when false, got %s", noTakeover)
+	}
+
+	withTakeover, err := json.Marshal(OpenSessionReq{
+		Type:     "openSession",
+		ID:       2,
+		Cod:      types.CodOn.WSString(),
+		Takeover: true,
+	})
+	if err != nil {
+		t.Fatalf("marshal OpenSessionReq(takeover=true): %v", err)
+	}
+	if !strings.Contains(string(withTakeover), `"takeover":true`) {
+		t.Fatalf("expected takeover:true when true, got %s", withTakeover)
+	}
+
+	closedRaw := `{"type":"sessionClosed","acctSeq":"9","seq":"10","index":0,"t":"600","session":42,"replayed":false,"closeReason":"takenOver","cancelled":2}`
+	msg, err := DecodeServerMessage([]byte(closedRaw))
+	if err != nil {
+		t.Fatalf("DecodeServerMessage(sessionClosed): %v", err)
+	}
+	sc, ok := msg.(*SessionClosedMsg)
+	if !ok {
+		t.Fatalf("expected *SessionClosedMsg, got %T", msg)
+	}
+	if sc.CloseReason != types.WSCloseReasonTakenOver || sc.Cancelled != 2 || sc.Session != 42 {
+		t.Fatalf("unexpected SessionClosedMsg: %+v", sc)
+	}
+
+	// Verify Client.OpenSessionWithTakeover sends takeover=true on the wire.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() {
+			_ = conn.Close(websocket.StatusNormalClosure, "")
+		}()
+		ctx := r.Context()
+		if _, _, err := conn.Read(ctx); err != nil {
+			return
+		}
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"welcome","protocol":1,"feed":1,"heartbeatMs":5000,"cashDecimals":6,"xyzQuantum":"0.001"}`))
+
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		var req OpenSessionReq
+		if err := json.Unmarshal(data, &req); err != nil || req.Type != "openSession" || !req.Takeover || req.Cod != "off" {
+			_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"error","reason":"Unsupported"}`))
+			return
+		}
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"sessionInfo","id":3,"session":10,"account":7,"cod":"off","cashDecimals":6,"xyzQuantum":"0.001"}`))
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	ctx := context.Background()
+	client, _, err := Dial(ctx, DialOptions{
+		URL:        wsURL,
+		Token:      "tok123",
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("Dial failed: %v", err)
+	}
+	defer func() {
+		_ = client.Close()
+	}()
+
+	if err := client.OpenSessionWithTakeover(ctx, 3, types.CodOff, true); err != nil {
+		t.Fatalf("OpenSessionWithTakeover: %v", err)
+	}
+	reply, err := client.ReadMessage(ctx)
+	if err != nil {
+		t.Fatalf("ReadMessage sessionInfo: %v", err)
+	}
+	si, ok := reply.(*SessionInfoMsg)
+	if !ok || si.Session != 10 {
+		t.Fatalf("expected *SessionInfoMsg(10), got %#v", reply)
+	}
+}

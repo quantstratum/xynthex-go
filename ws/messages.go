@@ -45,9 +45,10 @@ type UnsubscribeReq struct {
 
 // OpenSessionReq opens an order-entry session on the WebSocket connection.
 type OpenSessionReq struct {
-	Type string `json:"type"`
-	ID   uint32 `json:"id"`
-	Cod  string `json:"cod"`
+	Type     string `json:"type"`
+	ID       uint32 `json:"id"`
+	Cod      string `json:"cod"`
+	Takeover bool   `json:"takeover,omitempty"`
 }
 
 // CloseSessionReq closes the active order-entry session.

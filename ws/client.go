@@ -146,10 +146,17 @@ func (c *Client) Unsubscribe(ctx context.Context, id uint32, scope string, instr
 
 // OpenSession opens an order-entry session with the given Cancel-on-Disconnect mode.
 func (c *Client) OpenSession(ctx context.Context, id uint32, cod types.CodMode) error {
+	return c.OpenSessionWithTakeover(ctx, id, cod, false)
+}
+
+// OpenSessionWithTakeover opens an order-entry session with the given
+// Cancel-on-Disconnect mode and optional session takeover flag.
+func (c *Client) OpenSessionWithTakeover(ctx context.Context, id uint32, cod types.CodMode, takeover bool) error {
 	return c.SendFrame(ctx, OpenSessionReq{
-		Type: "openSession",
-		ID:   id,
-		Cod:  cod.WSString(),
+		Type:     "openSession",
+		ID:       id,
+		Cod:      cod.WSString(),
+		Takeover: takeover,
 	})
 }
 
