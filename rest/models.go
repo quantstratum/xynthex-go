@@ -510,16 +510,24 @@ type SessionAnswer struct {
 	Closed  *bool   `json:"closed,omitempty"`
 }
 
+// ClosedTotals holds cumulative realised PnL, fees, and funding from closed positions in the current run.
+type ClosedTotals struct {
+	Realised types.Int128 `json:"realised"`
+	Fees     types.Int128 `json:"fees"`
+	Funding  types.Int128 `json:"funding"`
+}
+
 // CollateralTotals holds account-level collateral and margin totals.
 type CollateralTotals struct {
-	Seq        types.U64    `json:"seq"`
-	T          types.U64    `json:"t"`
-	Cash       types.Int128 `json:"cash"`
-	XYZ        types.Int128 `json:"xyz"`
-	Equity     types.Int128 `json:"equity"`
-	Collateral types.Int128 `json:"collateral"`
-	IM         types.Int128 `json:"im"`
-	MM         types.Int128 `json:"mm"`
+	Seq        types.U64     `json:"seq"`
+	T          types.U64     `json:"t"`
+	Cash       types.Int128  `json:"cash"`
+	XYZ        types.Int128  `json:"xyz"`
+	Equity     types.Int128  `json:"equity"`
+	Collateral types.Int128  `json:"collateral"`
+	IM         types.Int128  `json:"im"`
+	MM         types.Int128  `json:"mm"`
+	Closed     *ClosedTotals `json:"closed,omitempty"`
 }
 
 // Liquidation describes the latest account liquidation state.

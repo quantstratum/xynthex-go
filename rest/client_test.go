@@ -716,3 +716,49 @@ func TestRESTV1212Additions(t *testing.T) {
 		t.Fatalf("unexpected AccountAnswer.PreviousRun: %+v", acct.PreviousRun)
 	}
 }
+
+func TestRESTAccountCollateralClosedTotals(t *testing.T) {
+	const testToken = "test-v1237-token"
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/account", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+testToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"reason":"NotAuthorized"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"seq":"200",
+			"t":"1700000500",
+			"positionCount":0,
+			"collateral":{
+				"seq":"199",
+				"t":"1700000499",
+				"cash":"5050000",
+				"xyz":"0",
+				"equity":"5050000",
+				"collateral":"5050000",
+				"im":"0",
+				"mm":"0",
+				"closed":{"realised":"75000","fees":"-1500","funding":"3200"}
+			},
+			"liquidation":null,
+			"settled":[]
+		}`))
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	c := NewClient(WithBaseURL(srv.URL), WithToken(testToken), WithHTTPClient(srv.Client()))
+	acct, err := c.Account(context.Background())
+	if err != nil {
+		t.Fatalf("Account failed: %v", err)
+	}
+	if acct.Collateral == nil || acct.Collateral.Closed == nil {
+		t.Fatalf("expected non-nil Collateral.Closed, got %+v", acct.Collateral)
+	}
+	closed := acct.Collateral.Closed
+	if closed.Realised.String() != "75000" || closed.Fees.String() != "-1500" || closed.Funding.String() != "3200" {
+		t.Fatalf("unexpected Collateral.Closed: %+v", closed)
+	}
+}

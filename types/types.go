@@ -16,7 +16,7 @@ import (
 
 // XynthexServerVersion is the target Xynthex server release that this client
 // version is built and verified against.
-const XynthexServerVersion = "1.2.20"
+const XynthexServerVersion = "1.2.37"
 
 // Default production endpoints for Xynthex gateways (all TLS).
 const (

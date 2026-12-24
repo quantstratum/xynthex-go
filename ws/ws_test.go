@@ -245,6 +245,32 @@ func TestWSCollateralPositionsDecode(t *testing.T) {
 	if snap.Collateral == nil || len(snap.Collateral.Positions) != 1 || snap.Collateral.Positions[0].PositionID != "pos-2" {
 		t.Fatalf("unexpected AccountSnapshotMsg.Collateral: %+v", snap.Collateral)
 	}
+
+	closedColRaw := `{"type":"collateral","account":7,"cash":"5050000","closed":{"realised":"75000","fees":"-1500","funding":"3200"}}`
+	closedColMsg, err := DecodeServerMessage([]byte(closedColRaw))
+	if err != nil {
+		t.Fatalf("DecodeServerMessage(collateral closed): %v", err)
+	}
+	closedCol, ok := closedColMsg.(*CollateralMsg)
+	if !ok || closedCol.Closed == nil ||
+		closedCol.Closed.Realised.String() != "75000" ||
+		closedCol.Closed.Fees.String() != "-1500" ||
+		closedCol.Closed.Funding.String() != "3200" {
+		t.Fatalf("unexpected CollateralMsg.Closed: %#v", closedColMsg)
+	}
+
+	closedSnapRaw := `{"type":"accountSnapshot","account":7,"collateral":{"cash":"5050000","closed":{"realised":"-4200","fees":"-300","funding":"100"}}}`
+	closedSnapMsg, err := DecodeServerMessage([]byte(closedSnapRaw))
+	if err != nil {
+		t.Fatalf("DecodeServerMessage(accountSnapshot closed): %v", err)
+	}
+	closedSnap, ok := closedSnapMsg.(*AccountSnapshotMsg)
+	if !ok || closedSnap.Collateral == nil || closedSnap.Collateral.Closed == nil ||
+		closedSnap.Collateral.Closed.Realised.String() != "-4200" ||
+		closedSnap.Collateral.Closed.Fees.String() != "-300" ||
+		closedSnap.Collateral.Closed.Funding.String() != "100" {
+		t.Fatalf("unexpected AccountSnapshotMsg.Collateral.Closed: %#v", closedSnapMsg)
+	}
 }
 
 func TestWSOpenSessionTakeoverAndSessionClosed(t *testing.T) {

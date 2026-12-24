@@ -681,6 +681,7 @@ type CollateralMsg struct {
 	Cash      types.Int128        `json:"cash"`
 	Base      types.Int128        `json:"base,omitempty"`
 	Positions []rest.PositionView `json:"positions,omitempty"`
+	Closed    *rest.ClosedTotals  `json:"closed,omitempty"`
 }
 
 func (m *CollateralMsg) MessageType() string { return "collateral" }
