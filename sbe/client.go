@@ -3,6 +3,7 @@
 package sbe
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -25,7 +26,10 @@ var ErrConnectionClosed = errors.New("sbe connection closed")
 // methods when nothing arrives within three heartbeat or keepalive intervals.
 var ErrHeartbeatTimeout = errors.New("sbe: heartbeat timeout")
 
-const defaultSBEHeartbeatMs = 5000
+const (
+	defaultSBEHeartbeatMs = 5000
+	livenessProbeTimeout  = 10 * time.Millisecond
+)
 
 // MdDialOptions configures an SBE Market Data TLS connection (:9880).
 type MdDialOptions struct {
@@ -38,10 +42,12 @@ type MdDialOptions struct {
 // MdClient is a connected SBE Market Data client.
 type MdClient struct {
 	conn        net.Conn
+	reader      *bufio.Reader
 	writeMu     sync.Mutex
 	readMu      sync.Mutex
 	frameReader mdFrameReader
 	ack         *MdLogonAck
+	lastRx      time.Time // guarded by readMu
 
 	livenessTimeout atomic.Int64 // nanoseconds; <= 0 disables liveness timeout
 
@@ -70,7 +76,16 @@ func DialMD(ctx context.Context, opts MdDialOptions) (*MdClient, *MdLogonAck, er
 
 // NewMdClientFromConn performs MdLogon over an existing net.Conn.
 func NewMdClientFromConn(ctx context.Context, conn net.Conn, token string) (*MdClient, *MdLogonAck, error) {
-	c := &MdClient{conn: conn}
+	c := &MdClient{
+		conn:   conn,
+		lastRx: time.Now(),
+	}
+	c.reader = bufio.NewReaderSize(rxReader{
+		conn: conn,
+		onRx: func() {
+			c.lastRx = time.Now()
+		},
+	}, 16*1024)
 	logon := &MdLogon{Token: token}
 	payload, err := logon.Encode()
 	if err != nil {
@@ -190,27 +205,43 @@ func (c *MdClient) ReadMessage(ctx context.Context) (MDMessage, error) {
 	if c.closed.Load() {
 		return nil, fmt.Errorf("sbe-md read: %w", c.closedError())
 	}
-	usedLiveness, err := applyReadDeadlineWithLiveness(c.conn, ctx, time.Duration(c.livenessTimeout.Load()))
-	if err != nil {
-		if !isTimeoutError(err) {
-			c.markClosed(err)
-		}
-		return nil, err
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("sbe-md read: %w", err)
 	}
-	payload, err := c.frameReader.ReadFrame(c.conn)
-	if err != nil {
-		if isTimeoutError(err) && usedLiveness && ctx.Err() == nil {
+	for {
+		limit := time.Duration(c.livenessTimeout.Load())
+		usedLiveness, hbTimeout, err := prepareLivenessRead(c.conn, c.reader, ctx, limit, &c.lastRx)
+		if hbTimeout {
 			c.markClosed(ErrHeartbeatTimeout)
 			_ = c.conn.Close()
 			return nil, ErrHeartbeatTimeout
 		}
-		readErr := fmt.Errorf("sbe-md read: %w", err)
-		if !isTimeoutError(err) {
-			c.markClosed(readErr)
+		if err != nil {
+			readErr := fmt.Errorf("sbe-md read: %w", err)
+			if !isTimeoutError(err) {
+				c.markClosed(readErr)
+			}
+			return nil, readErr
 		}
-		return nil, readErr
+		payload, err := c.frameReader.ReadFrame(c.reader)
+		if err != nil {
+			if isTimeoutError(err) && usedLiveness && ctx.Err() == nil {
+				if time.Since(c.lastRx) < limit {
+					continue
+				}
+				c.markClosed(ErrHeartbeatTimeout)
+				_ = c.conn.Close()
+				return nil, ErrHeartbeatTimeout
+			}
+			readErr := fmt.Errorf("sbe-md read: %w", err)
+			if !isTimeoutError(err) {
+				c.markClosed(readErr)
+			}
+			return nil, readErr
+		}
+		c.lastRx = time.Now()
+		return DecodeMD(payload)
 	}
-	return DecodeMD(payload)
 }
 
 // Close closes the underlying connection.
@@ -245,6 +276,7 @@ type OEFrame struct {
 // OeClient is a connected SBE Order Entry client over FIXP + SOFH + TLS.
 type OeClient struct {
 	conn        net.Conn
+	reader      *bufio.Reader
 	sessionID   [16]byte
 	sessionInfo *SessionInfo
 	flow        uint8
@@ -252,6 +284,7 @@ type OeClient struct {
 	writeMu     sync.Mutex
 	readMu      sync.Mutex
 	frameReader sofhFrameReader
+	lastRx      time.Time // guarded by readMu
 
 	livenessTimeout atomic.Int64 // nanoseconds; <= 0 disables liveness timeout
 
@@ -310,7 +343,14 @@ func NewOeClientFromConn(ctx context.Context, conn net.Conn, opts OeDialOptions)
 		sessionID: sid,
 		flow:      flow,
 		nextSeqNo: 1,
+		lastRx:    time.Now(),
 	}
+	c.reader = bufio.NewReaderSize(rxReader{
+		conn: conn,
+		onRx: func() {
+			c.lastRx = time.Now()
+		},
+	}, 16*1024)
 
 	// 1. FIXP Negotiate
 	negPayload, err := (&FIXPNegotiate{
@@ -624,25 +664,43 @@ func (c *OeClient) ReadFrame(ctx context.Context) (*OEFrame, error) {
 	if c.closed.Load() {
 		return nil, fmt.Errorf("sbe-oe read: %w", c.closedError())
 	}
-	usedLiveness, err := applyReadDeadlineWithLiveness(c.conn, ctx, time.Duration(c.livenessTimeout.Load()))
-	if err != nil {
-		if !isTimeoutError(err) {
-			c.markClosed(err)
-		}
-		return nil, err
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("sbe-oe read: %w", err)
 	}
-	payload, err := c.frameReader.ReadFrame(c.conn)
-	if err != nil {
-		if isTimeoutError(err) && usedLiveness && ctx.Err() == nil {
+	var payload []byte
+	for {
+		limit := time.Duration(c.livenessTimeout.Load())
+		usedLiveness, hbTimeout, err := prepareLivenessRead(c.conn, c.reader, ctx, limit, &c.lastRx)
+		if hbTimeout {
 			c.markClosed(ErrHeartbeatTimeout)
 			_ = c.conn.Close()
 			return nil, ErrHeartbeatTimeout
 		}
-		readErr := fmt.Errorf("sbe-oe read: %w", err)
-		if !isTimeoutError(err) {
-			c.markClosed(readErr)
+		if err != nil {
+			readErr := fmt.Errorf("sbe-oe read: %w", err)
+			if !isTimeoutError(err) {
+				c.markClosed(readErr)
+			}
+			return nil, readErr
 		}
-		return nil, readErr
+		payload, err = c.frameReader.ReadFrame(c.reader)
+		if err != nil {
+			if isTimeoutError(err) && usedLiveness && ctx.Err() == nil {
+				if time.Since(c.lastRx) < limit {
+					continue
+				}
+				c.markClosed(ErrHeartbeatTimeout)
+				_ = c.conn.Close()
+				return nil, ErrHeartbeatTimeout
+			}
+			readErr := fmt.Errorf("sbe-oe read: %w", err)
+			if !isTimeoutError(err) {
+				c.markClosed(readErr)
+			}
+			return nil, readErr
+		}
+		c.lastRx = time.Now()
+		break
 	}
 	hdr, err := DecodeHeader(payload)
 	if err != nil {
@@ -716,17 +774,58 @@ func applyWriteDeadline(conn net.Conn, ctx context.Context) error {
 	return conn.SetWriteDeadline(time.Time{})
 }
 
-func applyReadDeadlineWithLiveness(conn net.Conn, ctx context.Context, limit time.Duration) (bool, error) {
+type rxReader struct {
+	conn net.Conn
+	onRx func()
+}
+
+func (r rxReader) Read(p []byte) (int, error) {
+	n, err := r.conn.Read(p)
+	if n > 0 && r.onRx != nil {
+		r.onRx()
+	}
+	return n, err
+}
+
+func prepareLivenessRead(conn net.Conn, r *bufio.Reader, ctx context.Context, limit time.Duration, lastRx *time.Time) (usedLiveness bool, heartbeatTimeout bool, err error) {
+	if limit > 0 {
+		if r.Buffered() > 0 {
+			// Data is already waiting in the buffer; renew lastRx before judging silence.
+			*lastRx = time.Now()
+		} else if time.Since(*lastRx) >= limit {
+			// Nothing buffered in user space; probe the socket for already-arrived bytes
+			// before declaring a heartbeat timeout.
+			probeDL := time.Now().Add(livenessProbeTimeout)
+			usedProbe := true
+			if ctxDL, ok := ctx.Deadline(); ok && ctxDL.Before(probeDL) {
+				probeDL = ctxDL
+				usedProbe = false
+			}
+			if err := conn.SetReadDeadline(probeDL); err != nil {
+				return false, false, err
+			}
+			if _, err := r.Peek(1); err != nil {
+				if isTimeoutError(err) && usedProbe && ctx.Err() == nil {
+					return false, true, nil
+				}
+				return false, false, err
+			}
+			*lastRx = time.Now()
+		}
+	}
+
 	var deadline time.Time
 	hasDeadline := false
-	usedLiveness := false
-
 	if dl, ok := ctx.Deadline(); ok {
 		deadline = dl
 		hasDeadline = true
 	}
 	if limit > 0 {
-		liveDL := time.Now().Add(limit)
+		remaining := limit - time.Since(*lastRx)
+		if remaining <= 0 {
+			remaining = time.Nanosecond
+		}
+		liveDL := time.Now().Add(remaining)
 		if !hasDeadline || !deadline.Before(liveDL) {
 			deadline = liveDL
 			hasDeadline = true
@@ -734,9 +833,9 @@ func applyReadDeadlineWithLiveness(conn net.Conn, ctx context.Context, limit tim
 		}
 	}
 	if hasDeadline {
-		return usedLiveness, conn.SetReadDeadline(deadline)
+		return usedLiveness, false, conn.SetReadDeadline(deadline)
 	}
-	return false, conn.SetReadDeadline(time.Time{})
+	return false, false, conn.SetReadDeadline(time.Time{})
 }
 
 func formatFIXPReject(step, codeName string, code uint8, reason string) error {

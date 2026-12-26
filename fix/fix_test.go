@@ -681,20 +681,17 @@ func TestFIXSilentCutDetection(t *testing.T) {
 		if _, err := client.Logon(ctx, LogonRequest{AccountID: 7, Token: "tok", HeartBtInt: 30}); err != nil {
 			t.Fatalf("Logon: %v", err)
 		}
+		lastRx := time.Now()
 		const limit = 150 * time.Millisecond
 		client.SetLivenessTimeout(limit)
 
-		// Pause before reading to confirm silence is counted from the start of the read wait.
-		time.Sleep(80 * time.Millisecond)
-
-		start := time.Now()
 		_, err := client.ReadMessage(ctx)
-		elapsed := time.Since(start)
+		elapsed := time.Since(lastRx)
 		if !errors.Is(err, ErrHeartbeatTimeout) {
 			t.Fatalf("expected ErrHeartbeatTimeout from ReadMessage, got %v", err)
 		}
-		if elapsed < 80*time.Millisecond {
-			t.Fatalf("ReadMessage timed out too early (%v); silence must be counted from start of read", elapsed)
+		if elapsed < 120*time.Millisecond {
+			t.Fatalf("ReadMessage timed out too early (%v); expected about %v from last received data", elapsed, limit)
 		}
 		if elapsed > 2*time.Second {
 			t.Fatalf("ReadMessage took too long to detect silent cut: %v", elapsed)
@@ -816,6 +813,97 @@ func TestFIXSilentCutDetection(t *testing.T) {
 
 		if err := <-errCh; err != nil {
 			t.Fatalf("server error: %v", err)
+		}
+	})
+
+	t.Run("repeated_cancelled_reads_detect_silent_server", func(t *testing.T) {
+		clientConn, serverConn := dialLoopbackPair(t)
+		defer func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		}()
+
+		doneCh := make(chan struct{})
+		defer close(doneCh)
+		errCh := make(chan error, 1)
+		go func() {
+			defer close(errCh)
+			sr := bufio.NewReader(serverConn)
+			f, err := ReadFrame(sr)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if _, err := Decode(f); err != nil {
+				errCh <- err
+				return
+			}
+			reply, err := Encode(MsgLogon, 1, "XYNTHEX", "ACC7", time.Now().UTC(), []Field{
+				{Tag: TagEncryptMethod, Value: "0"},
+				{Tag: TagHeartBtInt, Value: "30"},
+				{Tag: TagResetSeqNumFlag, Value: "Y"},
+			})
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if _, err := serverConn.Write(reply); err != nil {
+				errCh <- err
+				return
+			}
+			// Keep TCP open without sending anything.
+			<-doneCh
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		client := NewClientFromConn(clientConn, DialOptions{AccountID: 7})
+		if _, err := client.Logon(ctx, LogonRequest{AccountID: 7, Token: "tok", HeartBtInt: 30}); err != nil {
+			t.Fatalf("Logon: %v", err)
+		}
+		lastRx := time.Now()
+		const limit = 120 * time.Millisecond
+		const readTick = 40 * time.Millisecond
+		client.SetLivenessTimeout(limit)
+
+		var finalErr error
+		iterations := 0
+		for i := 0; i < 20; i++ {
+			iterations++
+			shortCtx, shortCancel := context.WithTimeout(ctx, readTick)
+			_, err := client.ReadMessage(shortCtx)
+			shortCancel()
+			if errors.Is(err, ErrHeartbeatTimeout) {
+				finalErr = err
+				break
+			}
+			if !isTimeoutError(err) {
+				t.Fatalf("iteration %d: expected timeout or ErrHeartbeatTimeout, got %v", iterations, err)
+			}
+		}
+		elapsed := time.Since(lastRx)
+		if !errors.Is(finalErr, ErrHeartbeatTimeout) {
+			t.Fatalf("expected ErrHeartbeatTimeout across repeated short reads, got %v after %d iterations (%v)", finalErr, iterations, elapsed)
+		}
+		if iterations < 2 {
+			t.Fatalf("expected at least 2 short read iterations before ErrHeartbeatTimeout, got %d", iterations)
+		}
+		if elapsed > limit+2*readTick {
+			t.Fatalf("silent server took too long to detect across repeated short reads: %v (limit=%v)", elapsed, limit)
+		}
+
+		_, err := client.NewOrderSingle(ctx, NewOrderSingleRequest{
+			ClOrdID:     2004,
+			Symbol:      "XYZ-USDC",
+			Side:        types.SideBuy,
+			OrderQty:    10,
+			OrdType:     "2",
+			Price:       "100.00",
+			TimeInForce: types.TifGTC.FIXString(),
+		})
+		if !errors.Is(err, ErrHeartbeatTimeout) || !errors.Is(err, ErrConnectionClosed) {
+			t.Fatalf("expected ErrHeartbeatTimeout and ErrConnectionClosed on send, got %v", err)
 		}
 	})
 
