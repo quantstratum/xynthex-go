@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"testing"
@@ -366,4 +367,269 @@ func TestFIXV114ExecInstOcoAndMassCancel(t *testing.T) {
 	if err := <-errCh; err != nil {
 		t.Fatalf("server goroutine error: %v", err)
 	}
+}
+
+func dialLoopbackPair(t *testing.T) (clientConn net.Conn, serverConn net.Conn) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen loopback: %v", err)
+	}
+	defer func() {
+		_ = ln.Close()
+	}()
+	srvCh := make(chan net.Conn, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		c, aerr := ln.Accept()
+		if aerr != nil {
+			errCh <- aerr
+			return
+		}
+		srvCh <- c
+	}()
+	cc, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial loopback: %v", err)
+	}
+	select {
+	case sc := <-srvCh:
+		return cc, sc
+	case aerr := <-errCh:
+		_ = cc.Close()
+		t.Fatalf("accept loopback: %v", aerr)
+		return nil, nil
+	case <-time.After(2 * time.Second):
+		_ = cc.Close()
+		t.Fatalf("accept loopback timed out")
+		return nil, nil
+	}
+}
+
+func TestFIXFirstSendAfterCloseReturnsError(t *testing.T) {
+	t.Run("peer_eof", func(t *testing.T) {
+		clientConn, serverConn := dialLoopbackPair(t)
+		defer func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		}()
+
+		errCh := make(chan error, 1)
+		go func() {
+			defer close(errCh)
+			sr := bufio.NewReader(serverConn)
+			f, err := ReadFrame(sr)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if _, err := Decode(f); err != nil {
+				errCh <- err
+				return
+			}
+			reply, err := Encode(MsgLogon, 1, "XYNTHEX", "ACC7", time.Now().UTC(), []Field{
+				{Tag: TagEncryptMethod, Value: "0"},
+				{Tag: TagHeartBtInt, Value: "30"},
+				{Tag: TagResetSeqNumFlag, Value: "Y"},
+			})
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if _, err := serverConn.Write(reply); err != nil {
+				errCh <- err
+				return
+			}
+			errCh <- serverConn.Close()
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		client := NewClientFromConn(clientConn, DialOptions{AccountID: 7})
+		if _, err := client.Logon(ctx, LogonRequest{AccountID: 7, Token: "tok", HeartBtInt: 30}); err != nil {
+			t.Fatalf("Logon: %v", err)
+		}
+
+		if _, err := client.ReadMessage(ctx); !errors.Is(err, io.EOF) {
+			t.Fatalf("expected EOF from ReadMessage after server close, got %v", err)
+		}
+
+		// The very first send after reading EOF must return an error without writing.
+		_, err := client.NewOrderSingle(ctx, NewOrderSingleRequest{
+			ClOrdID:     1001,
+			Symbol:      "XYZ-USDC",
+			Side:        types.SideBuy,
+			OrderQty:    10,
+			OrdType:     "2",
+			Price:       "100.00",
+			TimeInForce: types.TifGTC.FIXString(),
+		})
+		if !errors.Is(err, ErrConnectionClosed) {
+			t.Fatalf("expected ErrConnectionClosed on first send after EOF, got %v", err)
+		}
+
+		if err := <-errCh; err != nil {
+			t.Fatalf("server error: %v", err)
+		}
+	})
+
+	t.Run("server_logout", func(t *testing.T) {
+		clientConn, serverConn := dialLoopbackPair(t)
+		defer func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		}()
+
+		doneCh := make(chan struct{})
+		defer close(doneCh)
+		errCh := make(chan error, 1)
+		go func() {
+			defer close(errCh)
+			sr := bufio.NewReader(serverConn)
+			f, err := ReadFrame(sr)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if _, err := Decode(f); err != nil {
+				errCh <- err
+				return
+			}
+			reply, err := Encode(MsgLogon, 1, "XYNTHEX", "ACC7", time.Now().UTC(), []Field{
+				{Tag: TagEncryptMethod, Value: "0"},
+				{Tag: TagHeartBtInt, Value: "30"},
+				{Tag: TagResetSeqNumFlag, Value: "Y"},
+			})
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if _, err := serverConn.Write(reply); err != nil {
+				errCh <- err
+				return
+			}
+			logoutFrame, err := Encode(MsgLogout, 2, "XYNTHEX", "ACC7", time.Now().UTC(), []Field{
+				{Tag: TagText, Value: "run change"},
+			})
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if _, err := serverConn.Write(logoutFrame); err != nil {
+				errCh <- err
+				return
+			}
+			<-doneCh
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		client := NewClientFromConn(clientConn, DialOptions{AccountID: 7})
+		if _, err := client.Logon(ctx, LogonRequest{AccountID: 7, Token: "tok", HeartBtInt: 30}); err != nil {
+			t.Fatalf("Logon: %v", err)
+		}
+
+		msg, err := client.ReadMessage(ctx)
+		if err != nil {
+			t.Fatalf("ReadMessage logout: %v", err)
+		}
+		logout, ok := msg.(*LogoutMessage)
+		if !ok || logout.Text != "run change" {
+			t.Fatalf("expected *LogoutMessage(run change), got %#v", msg)
+		}
+
+		_, err = client.NewOrderSingle(ctx, NewOrderSingleRequest{
+			ClOrdID:     1002,
+			Symbol:      "XYZ-USDC",
+			Side:        types.SideBuy,
+			OrderQty:    10,
+			OrdType:     "2",
+			Price:       "100.00",
+			TimeInForce: types.TifGTC.FIXString(),
+		})
+		if !errors.Is(err, ErrConnectionClosed) {
+			t.Fatalf("expected ErrConnectionClosed on first send after Logout, got %v", err)
+		}
+	})
+
+	t.Run("read_timeout_does_not_close", func(t *testing.T) {
+		clientConn, serverConn := dialLoopbackPair(t)
+		defer func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		}()
+
+		errCh := make(chan error, 1)
+		go func() {
+			defer close(errCh)
+			sr := bufio.NewReader(serverConn)
+			f, err := ReadFrame(sr)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if _, err := Decode(f); err != nil {
+				errCh <- err
+				return
+			}
+			reply, err := Encode(MsgLogon, 1, "XYNTHEX", "ACC7", time.Now().UTC(), []Field{
+				{Tag: TagEncryptMethod, Value: "0"},
+				{Tag: TagHeartBtInt, Value: "30"},
+				{Tag: TagResetSeqNumFlag, Value: "Y"},
+			})
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if _, err := serverConn.Write(reply); err != nil {
+				errCh <- err
+				return
+			}
+			// Wait for the client's order sent after a read deadline timeout.
+			f, err = ReadFrame(sr)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			raw, err := Decode(f)
+			if err != nil || raw.MsgType() != MsgNewOrderSingle {
+				errCh <- fmt.Errorf("expected NewOrderSingle, got err=%v", err)
+				return
+			}
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		client := NewClientFromConn(clientConn, DialOptions{AccountID: 7})
+		if _, err := client.Logon(ctx, LogonRequest{AccountID: 7, Token: "tok", HeartBtInt: 30}); err != nil {
+			t.Fatalf("Logon: %v", err)
+		}
+
+		shortCtx, shortCancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		_, err := client.ReadMessage(shortCtx)
+		shortCancel()
+		var netErr net.Error
+		if !errors.As(err, &netErr) || !netErr.Timeout() {
+			t.Fatalf("expected timeout error, got %v", err)
+		}
+
+		if _, err := client.NewOrderSingle(ctx, NewOrderSingleRequest{
+			ClOrdID:     1003,
+			Symbol:      "XYZ-USDC",
+			Side:        types.SideBuy,
+			OrderQty:    10,
+			OrdType:     "2",
+			Price:       "100.00",
+			TimeInForce: types.TifGTC.FIXString(),
+		}); err != nil {
+			t.Fatalf("NewOrderSingle after read timeout failed: %v", err)
+		}
+
+		if err := <-errCh; err != nil {
+			t.Fatalf("server error: %v", err)
+		}
+	})
 }

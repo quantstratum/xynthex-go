@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"reflect"
 	"strings"
@@ -1064,6 +1065,375 @@ func TestFIXPRejectCodeNamesAndHandshakeErrors(t *testing.T) {
 		got := err.Error()
 		if !strings.Contains(got, "Negotiate") || !strings.Contains(got, "99") {
 			t.Fatalf("unexpected unknown code error: %q", got)
+		}
+	})
+}
+
+func TestMdClientFirstSendAfterCloseReturnsError(t *testing.T) {
+	t.Run("peer_eof", func(t *testing.T) {
+		clientConn, serverConn := dialLoopbackPair(t)
+		defer func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		}()
+
+		srvErr := make(chan error, 1)
+		go func() {
+			defer close(srvErr)
+			raw, err := ReadMDFrame(serverConn)
+			if err != nil {
+				srvErr <- err
+				return
+			}
+			if _, err := DecodeMD(raw); err != nil {
+				srvErr <- err
+				return
+			}
+			ack, _ := (&MdLogonAck{Feed: 1, ProtocolVersion: 3, HeartbeatMs: 5000, CashDecimals: 6}).Encode()
+			f, _ := EncodeMDFrame(ack)
+			if _, err := serverConn.Write(f); err != nil {
+				srvErr <- err
+				return
+			}
+			srvErr <- serverConn.Close()
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		client, _, err := NewMdClientFromConn(ctx, clientConn, "md-tok")
+		if err != nil {
+			t.Fatalf("NewMdClientFromConn: %v", err)
+		}
+
+		if _, err := client.ReadMessage(ctx); !errors.Is(err, io.EOF) {
+			t.Fatalf("expected EOF from ReadMessage after server close, got %v", err)
+		}
+
+		// The very first send after reading EOF must return an error without writing.
+		err = client.Subscribe(ctx, Subscribe{RequestID: 1, Scope: types.SubScopeAll})
+		if !errors.Is(err, ErrConnectionClosed) {
+			t.Fatalf("expected ErrConnectionClosed on first Subscribe after EOF, got %v", err)
+		}
+
+		if err := <-srvErr; err != nil {
+			t.Fatalf("server error: %v", err)
+		}
+	})
+
+	t.Run("read_timeout_does_not_close", func(t *testing.T) {
+		clientConn, serverConn := dialLoopbackPair(t)
+		defer func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		}()
+
+		srvErr := make(chan error, 1)
+		go func() {
+			defer close(srvErr)
+			raw, err := ReadMDFrame(serverConn)
+			if err != nil {
+				srvErr <- err
+				return
+			}
+			if _, err := DecodeMD(raw); err != nil {
+				srvErr <- err
+				return
+			}
+			ack, _ := (&MdLogonAck{Feed: 1, ProtocolVersion: 3, HeartbeatMs: 5000, CashDecimals: 6}).Encode()
+			f, _ := EncodeMDFrame(ack)
+			if _, err := serverConn.Write(f); err != nil {
+				srvErr <- err
+				return
+			}
+			raw, err = ReadMDFrame(serverConn)
+			if err != nil {
+				srvErr <- err
+				return
+			}
+			if _, err := DecodeMD(raw); err != nil {
+				srvErr <- err
+				return
+			}
+			subAck, _ := (&SubscribeAck{RequestID: 1}).Encode()
+			f, _ = EncodeMDFrame(subAck)
+			_, err = serverConn.Write(f)
+			srvErr <- err
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		client, _, err := NewMdClientFromConn(ctx, clientConn, "md-tok")
+		if err != nil {
+			t.Fatalf("NewMdClientFromConn: %v", err)
+		}
+
+		shortCtx, shortCancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		_, err = client.ReadMessage(shortCtx)
+		shortCancel()
+		assertTimeoutError(t, err)
+
+		if err := client.Subscribe(ctx, Subscribe{RequestID: 1, Scope: types.SubScopeAll}); err != nil {
+			t.Fatalf("Subscribe after read timeout failed: %v", err)
+		}
+		msg, err := client.ReadMessage(ctx)
+		if err != nil {
+			t.Fatalf("ReadMessage SubscribeAck: %v", err)
+		}
+		if _, ok := msg.(*SubscribeAck); !ok {
+			t.Fatalf("expected *SubscribeAck, got %T", msg)
+		}
+
+		if err := <-srvErr; err != nil {
+			t.Fatalf("server error: %v", err)
+		}
+	})
+}
+
+func TestOeClientFirstSendAfterCloseReturnsError(t *testing.T) {
+	handshake := func(serverConn net.Conn) ([16]byte, error) {
+		var zero [16]byte
+		raw, err := ReadSOFH(serverConn)
+		if err != nil {
+			return zero, err
+		}
+		negMsg, err := DecodeFIXP(raw)
+		if err != nil {
+			return zero, err
+		}
+		neg, ok := negMsg.(*FIXPNegotiate)
+		if !ok {
+			return zero, errors.New("expected FIXPNegotiate")
+		}
+		resp, _ := (&FIXPNegotiationResponse{
+			SessionID:        neg.SessionID,
+			RequestTimestamp: neg.Timestamp,
+			ServerFlow:       FIXPFlowIdempotent,
+		}).Encode()
+		f, _ := EncodeSOFH(resp)
+		if _, err := serverConn.Write(f); err != nil {
+			return zero, err
+		}
+
+		raw, err = ReadSOFH(serverConn)
+		if err != nil {
+			return zero, err
+		}
+		estMsg, err := DecodeFIXP(raw)
+		if err != nil {
+			return zero, err
+		}
+		est, ok := estMsg.(*FIXPEstablish)
+		if !ok {
+			return zero, errors.New("expected FIXPEstablish")
+		}
+		ack, _ := (&FIXPEstablishmentAck{
+			SessionID:         est.SessionID,
+			RequestTimestamp:  est.Timestamp,
+			KeepaliveInterval: est.KeepaliveInterval,
+			NextSeqNo:         1,
+		}).Encode()
+		f, _ = EncodeSOFH(ack)
+		if _, err := serverConn.Write(f); err != nil {
+			return zero, err
+		}
+		return est.SessionID, nil
+	}
+
+	t.Run("peer_eof", func(t *testing.T) {
+		clientConn, serverConn := dialLoopbackPair(t)
+		defer func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		}()
+
+		srvErr := make(chan error, 1)
+		go func() {
+			defer close(srvErr)
+			if _, err := handshake(serverConn); err != nil {
+				srvErr <- err
+				return
+			}
+			srvErr <- serverConn.Close()
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		client, _, err := NewOeClientFromConn(ctx, clientConn, OeDialOptions{
+			Account: 7,
+			Token:   "oe-tok",
+			Cod:     types.CodOn,
+		})
+		if err != nil {
+			t.Fatalf("NewOeClientFromConn: %v", err)
+		}
+
+		if _, err := client.ReadFrame(ctx); !errors.Is(err, io.EOF) {
+			t.Fatalf("expected EOF from ReadFrame after server close, got %v", err)
+		}
+
+		// The very first send after reading EOF must return an error without writing.
+		err = client.NewOrder(ctx, NewOrder{
+			ClOrdID:    5001,
+			Instrument: 1,
+			Side:       types.SideBuy,
+			Qty:        10,
+			OrdType:    types.OrdTypeLimit,
+			Price:      types.Uint128FromUint64(10000),
+			Tif:        types.TifGTC,
+		})
+		if !errors.Is(err, ErrConnectionClosed) {
+			t.Fatalf("expected ErrConnectionClosed on first NewOrder after EOF, got %v", err)
+		}
+
+		if err := <-srvErr; err != nil {
+			t.Fatalf("server error: %v", err)
+		}
+	})
+
+	t.Run("server_terminate", func(t *testing.T) {
+		clientConn, serverConn := dialLoopbackPair(t)
+		defer func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		}()
+
+		doneCh := make(chan struct{})
+		defer close(doneCh)
+		srvErr := make(chan error, 1)
+		go func() {
+			defer close(srvErr)
+			sid, err := handshake(serverConn)
+			if err != nil {
+				srvErr <- err
+				return
+			}
+			term, _ := (&FIXPTerminate{
+				SessionID: sid,
+				Code:      0,
+				Reason:    "run change",
+			}).Encode()
+			f, _ := EncodeSOFH(term)
+			if _, err := serverConn.Write(f); err != nil {
+				srvErr <- err
+				return
+			}
+			<-doneCh
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		client, _, err := NewOeClientFromConn(ctx, clientConn, OeDialOptions{
+			Account: 7,
+			Token:   "oe-tok",
+			Cod:     types.CodOn,
+		})
+		if err != nil {
+			t.Fatalf("NewOeClientFromConn: %v", err)
+		}
+
+		fr, err := client.ReadFrame(ctx)
+		if err != nil {
+			t.Fatalf("ReadFrame terminate: %v", err)
+		}
+		term, ok := fr.FIXP.(*FIXPTerminate)
+		if !ok || term.Reason != "run change" {
+			t.Fatalf("expected *FIXPTerminate(run change), got %#v", fr)
+		}
+
+		err = client.NewOrder(ctx, NewOrder{
+			ClOrdID:    5002,
+			Instrument: 1,
+			Side:       types.SideBuy,
+			Qty:        10,
+			OrdType:    types.OrdTypeLimit,
+			Price:      types.Uint128FromUint64(10000),
+			Tif:        types.TifGTC,
+		})
+		if !errors.Is(err, ErrConnectionClosed) {
+			t.Fatalf("expected ErrConnectionClosed on first NewOrder after Terminate, got %v", err)
+		}
+	})
+
+	t.Run("read_timeout_does_not_close", func(t *testing.T) {
+		clientConn, serverConn := dialLoopbackPair(t)
+		defer func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		}()
+
+		srvErr := make(chan error, 1)
+		go func() {
+			defer close(srvErr)
+			if _, err := handshake(serverConn); err != nil {
+				srvErr <- err
+				return
+			}
+			raw, err := ReadSOFH(serverConn)
+			if err != nil {
+				srvErr <- err
+				return
+			}
+			ordMsg, err := DecodeOE(raw)
+			if err != nil {
+				srvErr <- err
+				return
+			}
+			if _, ok := ordMsg.(*NewOrder); !ok {
+				srvErr <- errors.New("expected NewOrder")
+				return
+			}
+			acc, _ := (&OrderAccepted{
+				OrderHeader: OrderHeader{OrderID: 901, ClOrdID: 5003, Instrument: 1, Side: types.SideBuy, Leaves: 10},
+				Limit:       types.Uint128FromUint64(10000),
+			}).Encode()
+			f, _ := EncodeSOFH(acc)
+			_, err = serverConn.Write(f)
+			srvErr <- err
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		client, _, err := NewOeClientFromConn(ctx, clientConn, OeDialOptions{
+			Account: 7,
+			Token:   "oe-tok",
+			Cod:     types.CodOn,
+		})
+		if err != nil {
+			t.Fatalf("NewOeClientFromConn: %v", err)
+		}
+
+		shortCtx, shortCancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		_, err = client.ReadFrame(shortCtx)
+		shortCancel()
+		assertTimeoutError(t, err)
+
+		if err := client.NewOrder(ctx, NewOrder{
+			ClOrdID:    5003,
+			Instrument: 1,
+			Side:       types.SideBuy,
+			Qty:        10,
+			OrdType:    types.OrdTypeLimit,
+			Price:      types.Uint128FromUint64(10000),
+			Tif:        types.TifGTC,
+		}); err != nil {
+			t.Fatalf("NewOrder after read timeout failed: %v", err)
+		}
+
+		fr, err := client.ReadFrame(ctx)
+		if err != nil {
+			t.Fatalf("ReadFrame OrderAccepted: %v", err)
+		}
+		if _, ok := fr.App.(*OrderAccepted); !ok {
+			t.Fatalf("expected *OrderAccepted, got %#v", fr)
+		}
+
+		if err := <-srvErr; err != nil {
+			t.Fatalf("server error: %v", err)
 		}
 	})
 }
