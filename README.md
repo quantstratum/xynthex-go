@@ -124,7 +124,7 @@ Handshake responses across every gateway (`rest.RunAnswer`, `ws.WelcomeMsg`, `fi
 Requires **Go 1.27** or newer (matching [`go.mod`](./go.mod)):
 
 ```sh
-go get github.com/quantstratum/xynthex-go@v0.8.2
+go get github.com/quantstratum/xynthex-go@v0.8.3
 ```
 
 ## Google Sign-In vs. Guest Bootstrap
@@ -384,7 +384,7 @@ func main() {
 
 ### 3. WebSocket (`ws`)
 
-The venue closes a WebSocket connection with `HeartbeatTimeout` if it receives no `Pong` within three heartbeat intervals (the interval is reported in `welcome.HeartbeatMs`, typically `5000` ms). `ws.Client` runs a background reader goroutine after `Dial` completes so `Ping` frames are answered automatically and incoming frames are queued even when the application is not calling `ReadMessage`. If the venue closes the connection, subsequent sends return an error immediately. Always call `client.Close()` when finished to stop the background reader.
+The venue closes a WebSocket connection with `HeartbeatTimeout` if it receives no `Pong` within three heartbeat intervals (the interval is reported in `welcome.HeartbeatMs`, typically `5000` ms). `ws.Client` runs a background reader goroutine after `Dial` completes so `Ping` frames are answered automatically and incoming frames are buffered in a bounded queue (configured via `ws.DialOptions.ReadQueueCapacity`, defaulting to `ws.DefaultReadQueueCapacity` = `4096`). If the application reads more slowly than messages arrive and the queue fills up, the client clears the unread queue to keep memory bounded, closes the connection, and returns `ws.ErrSlowConsumer` on the next `ReadMessage` and on every later send. Applications subscribed to market data must read continuously to avoid hitting this limit. If the venue closes the connection, subsequent sends return an error immediately. Always call `client.Close()` when finished to stop the background reader.
 
 ```go
 client, welcome, err := ws.Dial(ctx, ws.DialOptions{
@@ -425,7 +425,7 @@ fmt.Printf("received ws message type=%s\n", msg.MessageType())
 
 ### 4. FIX 4.4 Order Entry (`fix`)
 
-Keeping a FIX 4.4 session alive is the application's responsibility. `fix.Client` does not run a background heartbeat loop; during idle periods, the caller must send a Heartbeat (`35=0`) via `client.Heartbeat(ctx, "")` within the negotiated `HeartBtInt` interval (seconds; defaults to `30` via `fix.LogonRequest.HeartBtInt` and returned in `ack.HeartBtInt`), and echo `TestReqID` via `client.Heartbeat(ctx, tr.TestReqID)` whenever a `*fix.TestRequestMessage` (`35=1`) arrives. Sending at half the negotiated interval keeps an idle session alive reliably.
+Keeping a FIX 4.4 session alive is the application's responsibility. `fix.Client` does not run a background heartbeat loop or a background reader; during idle periods, the caller must send a Heartbeat (`35=0`) via `client.Heartbeat(ctx, "")` within the negotiated `HeartBtInt` interval (seconds; defaults to `30` via `fix.LogonRequest.HeartBtInt` and returned in `ack.HeartBtInt`), and echo `TestReqID` via `client.Heartbeat(ctx, tr.TestReqID)` whenever a `*fix.TestRequestMessage` (`35=1`) arrives. Sending at half the negotiated interval keeps an idle session alive reliably. Because `fix.Client` does not read in the background, after the venue closes a connection, sends keep returning without an error until the application reads the close.
 
 ```go
 client, err := fix.Dial(ctx, fix.DialOptions{AccountID: 7})
@@ -496,6 +496,8 @@ _ = client.Logout(ctx, "done")
 
 ### 5. SBE Market Data (`sbe.MdClient`)
 
+`sbe.MdClient` does not read in the background; after the venue closes a connection, sends keep returning without an error until the application reads the close.
+
 ```go
 md, ack, err := sbe.DialMD(ctx, sbe.MdDialOptions{
 	Token: os.Getenv("XYNTHEX_TOKEN"),
@@ -524,7 +526,7 @@ fmt.Printf("received SBE-MD template=%d\n", msg.MDTemplateID())
 
 ### 6. SBE Order Entry / FIXP (`sbe.OeClient`)
 
-Keeping an SBE Order Entry (FIXP) session alive is the application's responsibility. `sbe.OeClient` does not run a background keepalive loop; during idle periods, the caller must call `oe.SendHeartbeat(ctx)` within the negotiated `KeepaliveInterval` (milliseconds; defaults to `5000` via `sbe.OeDialOptions.KeepaliveInterval` and returned in `estAck.KeepaliveInterval`). `SendHeartbeat` sends FIXP `Sequence (8)` with the current `NextSeqNo` on an idempotent flow (the default) or `UnsequencedHeartbeat (10)` on an unsequenced flow. Sending at half the negotiated interval prevents the venue from terminating an idle session with a lapsed keepalive.
+Keeping an SBE Order Entry (FIXP) session alive is the application's responsibility. `sbe.OeClient` does not run a background keepalive loop or a background reader; during idle periods, the caller must call `oe.SendHeartbeat(ctx)` within the negotiated `KeepaliveInterval` (milliseconds; defaults to `5000` via `sbe.OeDialOptions.KeepaliveInterval` and returned in `estAck.KeepaliveInterval`). `SendHeartbeat` sends FIXP `Sequence (8)` with the current `NextSeqNo` on an idempotent flow (the default) or `UnsequencedHeartbeat (10)` on an unsequenced flow. Sending at half the negotiated interval prevents the venue from terminating an idle session with a lapsed keepalive. Because `sbe.OeClient` does not read in the background, after the venue closes a connection, sends keep returning without an error until the application reads the close.
 
 ```go
 oe, estAck, err := sbe.DialOE(ctx, sbe.OeDialOptions{

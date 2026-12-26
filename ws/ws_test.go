@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -1015,6 +1016,211 @@ func TestWSBackgroundPingPongAndClosedSend(t *testing.T) {
 		})
 		if err == nil {
 			t.Fatal("expected NewOrder on server-closed connection to return an error, got nil")
+		}
+	})
+}
+
+func TestWSReadQueueSlowConsumerAndContinuousRead(t *testing.T) {
+	t.Run("full_queue_closes_connection_with_slow_consumer_error", func(t *testing.T) {
+		const limit = 8
+		const burst = limit + 4
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() {
+				_ = conn.Close(websocket.StatusNormalClosure, "")
+			}()
+
+			ctx := r.Context()
+			if _, _, err := conn.Read(ctx); err != nil {
+				return
+			}
+			if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"welcome","protocol":1,"feed":1,"heartbeatMs":5000,"account":7,"runId":"run-1","cashDecimals":6,"xyzQuantum":"0.001"}`)); err != nil {
+				return
+			}
+
+			frame := []byte(`{"type":"heartbeat","feedSeq":"1","releaseT":"1"}`)
+			for i := 0; i < burst; i++ {
+				if err := conn.Write(ctx, websocket.MessageText, frame); err != nil {
+					return
+				}
+			}
+			// Keep handler open until the client closes the connection.
+			_, _, _ = conn.Read(ctx)
+		}))
+		defer srv.Close()
+
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		client, _, err := Dial(ctx, DialOptions{
+			URL:               wsURL,
+			Token:             "tok123",
+			HTTPClient:        srv.Client(),
+			ReadQueueCapacity: limit,
+		})
+		if err != nil {
+			t.Fatalf("Dial failed: %v", err)
+		}
+		defer func() {
+			_ = client.Close()
+		}()
+
+		// Do not call ReadMessage; wait for the background reader to overflow and close.
+		select {
+		case <-client.doneCh:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for slow consumer close")
+		}
+
+		client.queueMu.Lock()
+		queued := len(client.queue)
+		client.queueMu.Unlock()
+		if queued != 0 {
+			t.Fatalf("expected unread queue to be cleared on overflow, got %d items", queued)
+		}
+
+		if _, err := client.ReadMessage(ctx); !errors.Is(err, ErrSlowConsumer) {
+			t.Fatalf("ReadMessage error = %v, want errors.Is(_, ErrSlowConsumer)", err)
+		}
+
+		err = client.NewOrder(ctx, NewOrderReq{
+			ReqID:      1,
+			ClOrdID:    4001,
+			Instrument: 1,
+			Side:       types.SideBuy.WSString(),
+			Qty:        10,
+			OrdType:    types.OrdTypeLimit.WSString(),
+			Price:      types.Uint128FromUint64(10000),
+			Tif:        types.TifGTC.WSString(),
+		})
+		if !errors.Is(err, ErrSlowConsumer) {
+			t.Fatalf("NewOrder error = %v, want errors.Is(_, ErrSlowConsumer)", err)
+		}
+	})
+
+	t.Run("continuous_reader_receives_all_messages_without_slow_consumer", func(t *testing.T) {
+		const limit = 8
+		const total = limit * 4
+
+		var received atomic.Int32
+		progressCh := make(chan struct{}, total)
+		srvErrCh := make(chan error, 1)
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				srvErrCh <- err
+				return
+			}
+			defer func() {
+				_ = conn.Close(websocket.StatusNormalClosure, "")
+			}()
+
+			ctx := r.Context()
+			if _, _, err := conn.Read(ctx); err != nil {
+				srvErrCh <- err
+				return
+			}
+			if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"welcome","protocol":1,"feed":1,"heartbeatMs":5000,"account":7,"runId":"run-1","cashDecimals":6,"xyzQuantum":"0.001"}`)); err != nil {
+				srvErrCh <- err
+				return
+			}
+
+			frame := []byte(`{"type":"heartbeat","feedSeq":"1","releaseT":"1"}`)
+			for i := 0; i < total; i++ {
+				for int32(i)-received.Load() >= limit/2 {
+					select {
+					case <-progressCh:
+					case <-ctx.Done():
+						srvErrCh <- ctx.Err()
+						return
+					}
+				}
+				if err := conn.Write(ctx, websocket.MessageText, frame); err != nil {
+					srvErrCh <- err
+					return
+				}
+			}
+
+			// Verify the session remains open for an order after streaming.
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				srvErrCh <- err
+				return
+			}
+			var ord NewOrderReq
+			if err := json.Unmarshal(data, &ord); err != nil || ord.Type != "newOrder" || ord.ClOrdID != 4002 {
+				srvErrCh <- err
+				return
+			}
+			if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"orderAccepted","acctSeq":"1","seq":"1","index":0,"t":"10","session":9,"replayed":false,"orderId":"99","clOrdId":"4002","instrument":1,"side":"buy","cumQty":"0","cumCash":"0","leaves":"10","status":"new","reqRef":"1","reqSession":9,"limit":"10000"}`)); err != nil {
+				srvErrCh <- err
+				return
+			}
+			srvErrCh <- nil
+		}))
+		defer srv.Close()
+
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		client, _, err := Dial(ctx, DialOptions{
+			URL:               wsURL,
+			Token:             "tok123",
+			HTTPClient:        srv.Client(),
+			ReadQueueCapacity: limit,
+		})
+		if err != nil {
+			t.Fatalf("Dial failed: %v", err)
+		}
+		defer func() {
+			_ = client.Close()
+		}()
+
+		for i := 0; i < total; i++ {
+			msg, err := client.ReadMessage(ctx)
+			if err != nil {
+				t.Fatalf("ReadMessage %d/%d failed: %v", i+1, total, err)
+			}
+			if _, ok := msg.(*HeartbeatMsg); !ok {
+				t.Fatalf("message %d: expected *HeartbeatMsg, got %T", i+1, msg)
+			}
+			received.Add(1)
+			select {
+			case progressCh <- struct{}{}:
+			default:
+			}
+		}
+
+		if err := client.NewOrder(ctx, NewOrderReq{
+			ReqID:      1,
+			ClOrdID:    4002,
+			Instrument: 1,
+			Side:       types.SideBuy.WSString(),
+			Qty:        10,
+			OrdType:    types.OrdTypeLimit.WSString(),
+			Price:      types.Uint128FromUint64(10000),
+			Tif:        types.TifGTC.WSString(),
+		}); err != nil {
+			t.Fatalf("NewOrder after continuous reads failed: %v", err)
+		}
+
+		msg, err := client.ReadMessage(ctx)
+		if err != nil {
+			t.Fatalf("ReadMessage orderAccepted failed: %v", err)
+		}
+		if acc, ok := msg.(*OrderAcceptedMsg); !ok || acc.OrderID != 99 {
+			t.Fatalf("expected *OrderAcceptedMsg(99), got %#v", msg)
+		}
+
+		if err := <-srvErrCh; err != nil {
+			t.Fatalf("server error: %v", err)
 		}
 	})
 }
