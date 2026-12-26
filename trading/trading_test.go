@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -797,4 +798,136 @@ func TestWsTraderTpSlReplaceAndPlaceAgain(t *testing.T) {
 	if len(againRes) != 3 || len(againRes[0].Placed) != 1 || !errors.Is(againRes[1].Err, ErrInvalidGroupSize) || len(againRes[2].Placed) != 2 {
 		t.Fatalf("unexpected ws PlaceTriggersAgain result: %+v", againRes)
 	}
+}
+
+func TestRestTraderReadRetryOn503IngressFull(t *testing.T) {
+	t.Run("503_then_200_succeeds", func(t *testing.T) {
+		var posCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/positions":
+				if posCalls.Add(1) <= 2 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"reason":"IngressFull:hub"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"runId":"run-1","account":7,"positions":[{"positionId":"7:1","instrument":1,"symbol":"XYZ-PERP","lots":"5","avgCost":"10000","realized":"0"}]}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/instruments":
+				_, _ = w.Write([]byte(`{"runId":"run-1","instruments":[{"instrument":1,"symbol":"XYZ-PERP","kind":"perpetual","status":"active","lotMin":"1","lotMax":"100"}]}`))
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/orders":
+				_, _ = w.Write([]byte(`{"outcome":"accepted","orderId":"77","clOrdId":"100","status":"filled"}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		rc := rest.NewClient(rest.WithBaseURL(srv.URL), rest.WithHTTPClient(srv.Client()))
+		trader := NewRestTraderWithOptions(rc, 100, ReadRetryOptions{
+			MaxWait:      2 * time.Second,
+			InitialDelay: 10 * time.Millisecond,
+			MaxDelay:     40 * time.Millisecond,
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		res, err := trader.CloseAllPositions(ctx, CloseOptions{})
+		if err != nil {
+			t.Fatalf("CloseAllPositions failed after transient 503: %v", err)
+		}
+		if got := posCalls.Load(); got != 3 {
+			t.Fatalf("expected 3 GET /positions attempts, got %d", got)
+		}
+		if len(res.Sent) != 1 || res.Sent[0].OrderID != 77 {
+			t.Fatalf("unexpected CloseAllPositions result: %+v", res)
+		}
+	})
+
+	t.Run("persistent_503_preserves_api_error", func(t *testing.T) {
+		var posCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/positions" {
+				posCalls.Add(1)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"reason":"IngressFull:hub"}`))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		rc := rest.NewClient(rest.WithBaseURL(srv.URL), rest.WithHTTPClient(srv.Client()))
+		trader := NewRestTrader(rc, 100)
+		trader.SetReadRetry(ReadRetryOptions{
+			MaxWait:      60 * time.Millisecond,
+			InitialDelay: 15 * time.Millisecond,
+			MaxDelay:     30 * time.Millisecond,
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		_, err := trader.CloseAllPositions(ctx, CloseOptions{})
+		if err == nil {
+			t.Fatalf("expected error on persistent 503")
+		}
+		var apiErr *types.APIError
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("expected *types.APIError, got %T: %v", err, err)
+		}
+		if apiErr.StatusCode != http.StatusServiceUnavailable || apiErr.Reason != "IngressFull:hub" {
+			t.Fatalf("unexpected APIError: status=%d reason=%q", apiErr.StatusCode, apiErr.Reason)
+		}
+		if posCalls.Load() < 2 {
+			t.Fatalf("expected at least 2 attempts before budget exhaustion, got %d", posCalls.Load())
+		}
+	})
+
+	t.Run("503_on_order_write_never_retried", func(t *testing.T) {
+		var orderCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/positions":
+				_, _ = w.Write([]byte(`{"runId":"run-1","account":7,"positions":[{"positionId":"7:1","instrument":1,"symbol":"XYZ-PERP","lots":"5","avgCost":"10000","realized":"0"}]}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/instruments":
+				_, _ = w.Write([]byte(`{"runId":"run-1","instruments":[{"instrument":1,"symbol":"XYZ-PERP","kind":"perpetual","status":"active","lotMin":"1","lotMax":"100"}]}`))
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/orders":
+				orderCalls.Add(1)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"reason":"IngressFull:hub"}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		rc := rest.NewClient(rest.WithBaseURL(srv.URL), rest.WithHTTPClient(srv.Client()))
+		trader := NewRestTraderWithOptions(rc, 200, ReadRetryOptions{
+			MaxWait:      2 * time.Second,
+			InitialDelay: 10 * time.Millisecond,
+			MaxDelay:     40 * time.Millisecond,
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		res, err := trader.CloseAllPositions(ctx, CloseOptions{})
+		if err != nil {
+			t.Fatalf("CloseAllPositions returned unexpected top-level error: %v", err)
+		}
+		if got := orderCalls.Load(); got != 1 {
+			t.Fatalf("POST /api/v1/orders must never be retried; got %d attempts", got)
+		}
+		if len(res.Sent) != 0 || len(res.Failures) != 1 {
+			t.Fatalf("expected 1 close failure, got %+v", res)
+		}
+		var apiErr *types.APIError
+		if !errors.As(res.Failures[0].Err, &apiErr) || apiErr.StatusCode != http.StatusServiceUnavailable || apiErr.Reason != "IngressFull:hub" {
+			t.Fatalf("unexpected close failure error: %v", res.Failures[0].Err)
+		}
+	})
 }

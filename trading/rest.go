@@ -7,11 +7,54 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/quantstratum/xynthex-go/rest"
 	"github.com/quantstratum/xynthex-go/types"
 )
+
+// Default read-retry settings for transient HTTP 503 IngressFull responses on
+// composite REST reads (for example, immediately after creating a guest account
+// or after a run change).
+const (
+	DefaultReadRetryMaxWait      = 5 * time.Second
+	DefaultReadRetryInitialDelay = 200 * time.Millisecond
+	DefaultReadRetryMaxDelay     = 1 * time.Second
+)
+
+// ReadRetryOptions configures bounded exponential backoff retries for read-only
+// REST calls inside RestTrader when the venue answers HTTP 503 with a reason
+// starting with "IngressFull". Write calls (placing orders, cancelling orders,
+// placing or cancelling triggers) are never retried.
+type ReadRetryOptions struct {
+	// MaxWait is the total time budget across retry waits. Zero uses
+	// DefaultReadRetryMaxWait; a negative value disables read retries.
+	MaxWait time.Duration
+	// InitialDelay is the wait before the first retry. Zero or negative uses
+	// DefaultReadRetryInitialDelay.
+	InitialDelay time.Duration
+	// MaxDelay caps the backoff wait between retries. Zero or negative uses
+	// DefaultReadRetryMaxDelay.
+	MaxDelay time.Duration
+}
+
+func normalizeReadRetryOptions(opts ReadRetryOptions) ReadRetryOptions {
+	if opts.MaxWait == 0 {
+		opts.MaxWait = DefaultReadRetryMaxWait
+	}
+	if opts.InitialDelay <= 0 {
+		opts.InitialDelay = DefaultReadRetryInitialDelay
+	}
+	if opts.MaxDelay <= 0 {
+		opts.MaxDelay = DefaultReadRetryMaxDelay
+	}
+	if opts.InitialDelay > opts.MaxDelay {
+		opts.InitialDelay = opts.MaxDelay
+	}
+	return opts
+}
 
 // RestTrader orchestrates composite trading actions over *rest.Client.
 //
@@ -22,18 +65,96 @@ import (
 //   - Manually cancelling one leg of an OCO pair does not cancel the other leg.
 //   - PlaceTriggersAgain is strictly opt-in and never runs automatically.
 type RestTrader struct {
-	client  *rest.Client
-	clOrdID atomic.Uint64
+	client    *rest.Client
+	clOrdID   atomic.Uint64
+	retryMu   sync.RWMutex
+	readRetry ReadRetryOptions
 }
 
 // NewRestTrader creates a RestTrader wrapping client with a monotonic clOrdId
-// generator starting at startClOrdID (or 1 if startClOrdID is 0).
+// generator starting at startClOrdID (or 1 if startClOrdID is 0) and default
+// read-retry options for transient 503 IngressFull responses.
 func NewRestTrader(client *rest.Client, startClOrdID uint64) *RestTrader {
-	t := &RestTrader{client: client}
+	return NewRestTraderWithOptions(client, startClOrdID, ReadRetryOptions{})
+}
+
+// NewRestTraderWithOptions creates a RestTrader with custom ReadRetryOptions
+// for read-only REST calls.
+func NewRestTraderWithOptions(client *rest.Client, startClOrdID uint64, retry ReadRetryOptions) *RestTrader {
+	t := &RestTrader{
+		client:    client,
+		readRetry: normalizeReadRetryOptions(retry),
+	}
 	if startClOrdID > 0 {
 		t.clOrdID.Store(startClOrdID - 1)
 	}
 	return t
+}
+
+// SetReadRetry updates the read-retry options used for read-only REST calls on
+// transient 503 IngressFull responses.
+func (t *RestTrader) SetReadRetry(opts ReadRetryOptions) {
+	if t == nil {
+		return
+	}
+	normalized := normalizeReadRetryOptions(opts)
+	t.retryMu.Lock()
+	t.readRetry = normalized
+	t.retryMu.Unlock()
+}
+
+func (t *RestTrader) readRetryOptions() ReadRetryOptions {
+	t.retryMu.RLock()
+	opts := t.readRetry
+	t.retryMu.RUnlock()
+	return opts
+}
+
+func isRetryableIngressFull(err error) bool {
+	var apiErr *types.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	return apiErr.StatusCode == 503 && strings.HasPrefix(apiErr.Reason, "IngressFull")
+}
+
+func retryRead[T any](ctx context.Context, t *RestTrader, fn func(context.Context) (T, error)) (T, error) {
+	val, err := fn(ctx)
+	if err == nil || !isRetryableIngressFull(err) {
+		return val, err
+	}
+	opts := t.readRetryOptions()
+	if opts.MaxWait < 0 {
+		return val, err
+	}
+	deadline := time.Now().Add(opts.MaxWait)
+	delay := opts.InitialDelay
+	var zero T
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return zero, err
+		}
+		sleep := delay
+		if sleep > remaining {
+			sleep = remaining
+		}
+		timer := time.NewTimer(sleep)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return zero, ctx.Err()
+		case <-timer.C:
+		}
+		val, err = fn(ctx)
+		if err == nil || !isRetryableIngressFull(err) {
+			return val, err
+		}
+		delay *= 2
+		if delay > opts.MaxDelay {
+			delay = opts.MaxDelay
+		}
+	}
 }
 
 // NextClOrdID allocates and returns the next monotonic client order ID.
@@ -78,9 +199,12 @@ func (t *RestTrader) fetchAllPositions(ctx context.Context, instrument *uint32) 
 	var out []Position
 	cursor := ""
 	for {
-		ans, err := t.client.Positions(ctx, &rest.PositionsParams{
-			Instrument: instrument,
-			Cursor:     cursor,
+		cur := cursor
+		ans, err := retryRead(ctx, t, func(callCtx context.Context) (*rest.PositionsAnswer, error) {
+			return t.client.Positions(callCtx, &rest.PositionsParams{
+				Instrument: instrument,
+				Cursor:     cur,
+			})
 		})
 		if err != nil {
 			return nil, fmt.Errorf("fetch positions: %w", err)
@@ -97,7 +221,9 @@ func (t *RestTrader) fetchAllPositions(ctx context.Context, instrument *uint32) 
 }
 
 func (t *RestTrader) fetchInstrumentMap(ctx context.Context) (map[uint32]InstrumentMeta, error) {
-	ans, err := t.client.Instruments(ctx, "active")
+	ans, err := retryRead(ctx, t, func(callCtx context.Context) (*rest.InstrumentsAnswer, error) {
+		return t.client.Instruments(callCtx, "active")
+	})
 	if err != nil {
 		return nil, fmt.Errorf("fetch instruments: %w", err)
 	}
@@ -228,11 +354,15 @@ func (t *RestTrader) CancelAllOrders(ctx context.Context, opts CancelAllOptions)
 	if err := t.checkClient(); err != nil {
 		return nil, err
 	}
-	ordersAns, err := t.client.Orders(ctx)
+	ordersAns, err := retryRead(ctx, t, func(callCtx context.Context) (*rest.OrdersAnswer, error) {
+		return t.client.Orders(callCtx)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("fetch open orders: %w", err)
 	}
-	sessAns, err := t.client.Session(ctx)
+	sessAns, err := retryRead(ctx, t, func(callCtx context.Context) (*rest.SessionAnswer, error) {
+		return t.client.Session(callCtx)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("fetch rest session: %w", err)
 	}
