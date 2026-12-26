@@ -6,14 +6,20 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quantstratum/xynthex-go/types"
 )
+
+// ErrConnectionClosed is returned when sending on an SBE client whose
+// connection or session has already closed.
+var ErrConnectionClosed = errors.New("sbe connection closed")
 
 // MdDialOptions configures an SBE Market Data TLS connection (:9880).
 type MdDialOptions struct {
@@ -30,6 +36,10 @@ type MdClient struct {
 	readMu      sync.Mutex
 	frameReader mdFrameReader
 	ack         *MdLogonAck
+
+	closed   atomic.Bool
+	closeMu  sync.Mutex
+	closeErr error
 }
 
 // DialMD connects over TLS to the Xynthex SBE Market Data gateway and performs MdLogon.
@@ -81,24 +91,59 @@ func (c *MdClient) LogonAck() *MdLogonAck {
 	return c.ack
 }
 
+func (c *MdClient) markClosed(err error) {
+	c.closeMu.Lock()
+	if c.closeErr == nil {
+		c.closeErr = err
+	}
+	c.closeMu.Unlock()
+	c.closed.Store(true)
+}
+
+func (c *MdClient) closedError() error {
+	c.closeMu.Lock()
+	err := c.closeErr
+	c.closeMu.Unlock()
+	if err == nil {
+		return ErrConnectionClosed
+	}
+	return fmt.Errorf("%w: %w", ErrConnectionClosed, err)
+}
+
 func (c *MdClient) writePayload(ctx context.Context, payload []byte) error {
+	if c.closed.Load() {
+		return fmt.Errorf("sbe-md write: %w", c.closedError())
+	}
 	frame, err := EncodeMDFrame(payload)
 	if err != nil {
 		return err
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	if c.closed.Load() {
+		return fmt.Errorf("sbe-md write: %w", c.closedError())
+	}
 	if err := applyWriteDeadline(c.conn, ctx); err != nil {
+		if !isTimeoutError(err) {
+			c.markClosed(err)
+		}
 		return err
 	}
 	if _, err := c.conn.Write(frame); err != nil {
-		return fmt.Errorf("sbe-md write: %w", err)
+		writeErr := fmt.Errorf("sbe-md write: %w", err)
+		if !isTimeoutError(err) {
+			c.markClosed(writeErr)
+		}
+		return writeErr
 	}
 	return nil
 }
 
 // Subscribe sends a Subscribe (4) frame.
 func (c *MdClient) Subscribe(ctx context.Context, req Subscribe) error {
+	if c.closed.Load() {
+		return fmt.Errorf("sbe-md write: %w", c.closedError())
+	}
 	payload, err := req.Encode()
 	if err != nil {
 		return err
@@ -108,6 +153,9 @@ func (c *MdClient) Subscribe(ctx context.Context, req Subscribe) error {
 
 // Unsubscribe sends an Unsubscribe (5) frame.
 func (c *MdClient) Unsubscribe(ctx context.Context, req Unsubscribe) error {
+	if c.closed.Load() {
+		return fmt.Errorf("sbe-md write: %w", c.closedError())
+	}
 	payload, err := req.Encode()
 	if err != nil {
 		return err
@@ -120,11 +168,18 @@ func (c *MdClient) ReadMessage(ctx context.Context) (MDMessage, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
 	if err := applyReadDeadline(c.conn, ctx); err != nil {
+		if !isTimeoutError(err) {
+			c.markClosed(err)
+		}
 		return nil, err
 	}
 	payload, err := c.frameReader.ReadFrame(c.conn)
 	if err != nil {
-		return nil, fmt.Errorf("sbe-md read: %w", err)
+		readErr := fmt.Errorf("sbe-md read: %w", err)
+		if !isTimeoutError(err) {
+			c.markClosed(readErr)
+		}
+		return nil, readErr
 	}
 	return DecodeMD(payload)
 }
@@ -134,6 +189,7 @@ func (c *MdClient) Close() error {
 	if c == nil || c.conn == nil {
 		return nil
 	}
+	c.markClosed(errors.New("sbe-md client closed"))
 	return c.conn.Close()
 }
 
@@ -167,6 +223,10 @@ type OeClient struct {
 	writeMu     sync.Mutex
 	readMu      sync.Mutex
 	frameReader sofhFrameReader
+
+	closed   atomic.Bool
+	closeMu  sync.Mutex
+	closeErr error
 }
 
 // DialOE connects over TLS to the Xynthex SBE Order Entry gateway and completes
@@ -290,7 +350,29 @@ func (c *OeClient) SessionInfo() *SessionInfo {
 	return c.sessionInfo
 }
 
+func (c *OeClient) markClosed(err error) {
+	c.closeMu.Lock()
+	if c.closeErr == nil {
+		c.closeErr = err
+	}
+	c.closeMu.Unlock()
+	c.closed.Store(true)
+}
+
+func (c *OeClient) closedError() error {
+	c.closeMu.Lock()
+	err := c.closeErr
+	c.closeMu.Unlock()
+	if err == nil {
+		return ErrConnectionClosed
+	}
+	return fmt.Errorf("%w: %w", ErrConnectionClosed, err)
+}
+
 func (c *OeClient) writePayload(ctx context.Context, payload []byte) error {
+	if c.closed.Load() {
+		return fmt.Errorf("sbe-oe write: %w", c.closedError())
+	}
 	frame, err := EncodeSOFH(payload)
 	if err != nil {
 		return err
@@ -302,6 +384,9 @@ func (c *OeClient) writePayload(ctx context.Context, payload []byte) error {
 
 // writeApp writes an application message and counts it in the FIXP sequence.
 func (c *OeClient) writeApp(ctx context.Context, payload []byte) error {
+	if c.closed.Load() {
+		return fmt.Errorf("sbe-oe write: %w", c.closedError())
+	}
 	frame, err := EncodeSOFH(payload)
 	if err != nil {
 		return err
@@ -316,11 +401,21 @@ func (c *OeClient) writeApp(ctx context.Context, payload []byte) error {
 }
 
 func (c *OeClient) writeFrameLocked(ctx context.Context, frame []byte) error {
+	if c.closed.Load() {
+		return fmt.Errorf("sbe-oe write: %w", c.closedError())
+	}
 	if err := applyWriteDeadline(c.conn, ctx); err != nil {
+		if !isTimeoutError(err) {
+			c.markClosed(err)
+		}
 		return err
 	}
 	if _, err := c.conn.Write(frame); err != nil {
-		return fmt.Errorf("sbe-oe write: %w", err)
+		writeErr := fmt.Errorf("sbe-oe write: %w", err)
+		if !isTimeoutError(err) {
+			c.markClosed(writeErr)
+		}
+		return writeErr
 	}
 	return nil
 }
@@ -334,6 +429,9 @@ func (c *OeClient) NextSeqNo() uint64 {
 
 // NewOrder sends NewOrder (101).
 func (c *OeClient) NewOrder(ctx context.Context, req NewOrder) error {
+	if c.closed.Load() {
+		return fmt.Errorf("sbe-oe write: %w", c.closedError())
+	}
 	payload, err := req.Encode()
 	if err != nil {
 		return err
@@ -343,6 +441,9 @@ func (c *OeClient) NewOrder(ctx context.Context, req NewOrder) error {
 
 // CancelOrder sends CancelOrder (102).
 func (c *OeClient) CancelOrder(ctx context.Context, req CancelOrder) error {
+	if c.closed.Load() {
+		return fmt.Errorf("sbe-oe write: %w", c.closedError())
+	}
 	payload, err := req.Encode()
 	if err != nil {
 		return err
@@ -352,6 +453,9 @@ func (c *OeClient) CancelOrder(ctx context.Context, req CancelOrder) error {
 
 // ReplaceOrder sends ReplaceOrder (103).
 func (c *OeClient) ReplaceOrder(ctx context.Context, req ReplaceOrder) error {
+	if c.closed.Load() {
+		return fmt.Errorf("sbe-oe write: %w", c.closedError())
+	}
 	payload, err := req.Encode()
 	if err != nil {
 		return err
@@ -361,6 +465,9 @@ func (c *OeClient) ReplaceOrder(ctx context.Context, req ReplaceOrder) error {
 
 // ReportReplayRequest sends ReportReplayRequest (104).
 func (c *OeClient) ReportReplayRequest(ctx context.Context, from uint64) error {
+	if c.closed.Load() {
+		return fmt.Errorf("sbe-oe write: %w", c.closedError())
+	}
 	payload, err := (&ReportReplayRequest{From: from}).Encode()
 	if err != nil {
 		return err
@@ -370,6 +477,9 @@ func (c *OeClient) ReportReplayRequest(ctx context.Context, from uint64) error {
 
 // PlaceTrigger sends PlaceTrigger (105).
 func (c *OeClient) PlaceTrigger(ctx context.Context, req PlaceTrigger) error {
+	if c.closed.Load() {
+		return fmt.Errorf("sbe-oe write: %w", c.closedError())
+	}
 	payload, err := req.Encode()
 	if err != nil {
 		return err
@@ -379,6 +489,9 @@ func (c *OeClient) PlaceTrigger(ctx context.Context, req PlaceTrigger) error {
 
 // CancelTrigger sends CancelTrigger (106).
 func (c *OeClient) CancelTrigger(ctx context.Context, clOrdID uint64) error {
+	if c.closed.Load() {
+		return fmt.Errorf("sbe-oe write: %w", c.closedError())
+	}
 	payload, err := (&CancelTrigger{ClOrdID: clOrdID}).Encode()
 	if err != nil {
 		return err
@@ -388,6 +501,9 @@ func (c *OeClient) CancelTrigger(ctx context.Context, clOrdID uint64) error {
 
 // MassCancel sends MassCancel (107).
 func (c *OeClient) MassCancel(ctx context.Context, req MassCancel) error {
+	if c.closed.Load() {
+		return fmt.Errorf("sbe-oe write: %w", c.closedError())
+	}
 	payload, err := req.Encode()
 	if err != nil {
 		return err
@@ -400,6 +516,9 @@ func (c *OeClient) MassCancel(ctx context.Context, req MassCancel) error {
 // default), UnsequencedHeartbeat (10) on an unsequenced one. The venue ends a
 // sequenced session that sends the unsequenced heartbeat.
 func (c *OeClient) SendHeartbeat(ctx context.Context) error {
+	if c.closed.Load() {
+		return fmt.Errorf("sbe-oe write: %w", c.closedError())
+	}
 	if c.flow == FIXPFlowUnsequenced {
 		payload, err := (&FIXPUnsequencedHeartbeat{}).Encode()
 		if err != nil {
@@ -409,6 +528,9 @@ func (c *OeClient) SendHeartbeat(ctx context.Context) error {
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	if c.closed.Load() {
+		return fmt.Errorf("sbe-oe write: %w", c.closedError())
+	}
 	payload, err := (&FIXPSequence{NextSeqNo: c.nextSeqNo}).Encode()
 	if err != nil {
 		return err
@@ -422,6 +544,9 @@ func (c *OeClient) SendHeartbeat(ctx context.Context) error {
 
 // SendSequence sends FIXP Sequence (8) with the next sequence number.
 func (c *OeClient) SendSequence(ctx context.Context, nextSeqNo uint64) error {
+	if c.closed.Load() {
+		return fmt.Errorf("sbe-oe write: %w", c.closedError())
+	}
 	payload, err := (&FIXPSequence{NextSeqNo: nextSeqNo}).Encode()
 	if err != nil {
 		return err
@@ -431,6 +556,9 @@ func (c *OeClient) SendSequence(ctx context.Context, nextSeqNo uint64) error {
 
 // Terminate sends FIXP Terminate (14).
 func (c *OeClient) Terminate(ctx context.Context, code uint8, reason string) error {
+	if c.closed.Load() {
+		return fmt.Errorf("sbe-oe write: %w", c.closedError())
+	}
 	payload, err := (&FIXPTerminate{
 		SessionID: c.sessionID,
 		Code:      code,
@@ -448,11 +576,18 @@ func (c *OeClient) ReadFrame(ctx context.Context) (*OEFrame, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
 	if err := applyReadDeadline(c.conn, ctx); err != nil {
+		if !isTimeoutError(err) {
+			c.markClosed(err)
+		}
 		return nil, err
 	}
 	payload, err := c.frameReader.ReadFrame(c.conn)
 	if err != nil {
-		return nil, fmt.Errorf("sbe-oe read: %w", err)
+		readErr := fmt.Errorf("sbe-oe read: %w", err)
+		if !isTimeoutError(err) {
+			c.markClosed(readErr)
+		}
+		return nil, readErr
 	}
 	hdr, err := DecodeHeader(payload)
 	if err != nil {
@@ -463,6 +598,13 @@ func (c *OeClient) ReadFrame(ctx context.Context) (*OEFrame, error) {
 		msg, err := DecodeFIXP(payload)
 		if err != nil {
 			return nil, err
+		}
+		if term, ok := msg.(*FIXPTerminate); ok {
+			if term.Reason != "" {
+				c.markClosed(fmt.Errorf("server sent fixp terminate (code %d): %s", term.Code, term.Reason))
+			} else {
+				c.markClosed(fmt.Errorf("server sent fixp terminate (code %d)", term.Code))
+			}
 		}
 		return &OEFrame{FIXP: msg}, nil
 	case SchemaIDApp:
@@ -484,7 +626,13 @@ func (c *OeClient) Close() error {
 	if c == nil || c.conn == nil {
 		return nil
 	}
+	c.markClosed(errors.New("sbe-oe client closed"))
 	return c.conn.Close()
+}
+
+func isTimeoutError(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 func dialTLS(ctx context.Context, endpoint string, tlsCfg *tls.Config, timeout time.Duration) (net.Conn, error) {

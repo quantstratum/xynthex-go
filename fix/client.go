@@ -6,14 +6,20 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quantstratum/xynthex-go/types"
 )
+
+// ErrConnectionClosed is returned when sending on a FIX client whose
+// connection or session has already closed.
+var ErrConnectionClosed = errors.New("fix connection closed")
 
 // DialOptions configures a FIX 4.4 TLS connection.
 type DialOptions struct {
@@ -36,6 +42,10 @@ type Client struct {
 	writeMu sync.Mutex
 	readMu  sync.Mutex
 	nextSeq uint64
+
+	closed   atomic.Bool
+	closeMu  sync.Mutex
+	closeErr error
 }
 
 // Dial opens a TLS TCP connection to the Xynthex FIX 4.4 gateway.
@@ -100,10 +110,40 @@ func (c *Client) applyReadDeadline(ctx context.Context) error {
 	return c.conn.SetReadDeadline(time.Time{})
 }
 
+func isTimeoutError(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func (c *Client) markClosed(err error) {
+	c.closeMu.Lock()
+	if c.closeErr == nil {
+		c.closeErr = err
+	}
+	c.closeMu.Unlock()
+	c.closed.Store(true)
+}
+
+func (c *Client) closedError() error {
+	c.closeMu.Lock()
+	err := c.closeErr
+	c.closeMu.Unlock()
+	if err == nil {
+		return ErrConnectionClosed
+	}
+	return fmt.Errorf("%w: %w", ErrConnectionClosed, err)
+}
+
 // Send encodes and writes a FIX 4.4 message with an atomically incremented MsgSeqNum.
 func (c *Client) Send(ctx context.Context, msgType string, body []Field) (uint64, error) {
+	if c.closed.Load() {
+		return 0, fmt.Errorf("write fix %s: %w", msgType, c.closedError())
+	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	if c.closed.Load() {
+		return 0, fmt.Errorf("write fix %s: %w", msgType, c.closedError())
+	}
 
 	seq := c.nextSeq
 	frame, err := Encode(msgType, seq, c.senderCompID, c.targetCompID, time.Now().UTC(), body)
@@ -111,10 +151,17 @@ func (c *Client) Send(ctx context.Context, msgType string, body []Field) (uint64
 		return 0, err
 	}
 	if err := c.applyWriteDeadline(ctx); err != nil {
+		if !isTimeoutError(err) {
+			c.markClosed(err)
+		}
 		return 0, err
 	}
 	if _, err := c.conn.Write(frame); err != nil {
-		return 0, fmt.Errorf("write fix %s: %w", msgType, err)
+		writeErr := fmt.Errorf("write fix %s: %w", msgType, err)
+		if !isTimeoutError(err) {
+			c.markClosed(writeErr)
+		}
+		return 0, writeErr
 	}
 	c.nextSeq++
 	return seq, nil
@@ -126,17 +173,35 @@ func (c *Client) ReadMessage(ctx context.Context) (Message, error) {
 	defer c.readMu.Unlock()
 
 	if err := c.applyReadDeadline(ctx); err != nil {
+		if !isTimeoutError(err) {
+			c.markClosed(err)
+		}
 		return nil, err
 	}
 	frame, err := ReadFrame(c.reader)
 	if err != nil {
-		return nil, fmt.Errorf("read fix frame: %w", err)
+		readErr := fmt.Errorf("read fix frame: %w", err)
+		if !isTimeoutError(err) {
+			c.markClosed(readErr)
+		}
+		return nil, readErr
 	}
 	raw, err := Decode(frame)
 	if err != nil {
 		return nil, err
 	}
-	return ParseMessage(raw)
+	msg, err := ParseMessage(raw)
+	if err != nil {
+		return nil, err
+	}
+	if logout, ok := msg.(*LogoutMessage); ok {
+		if logout.Text != "" {
+			c.markClosed(fmt.Errorf("server sent fix logout: %s", logout.Text))
+		} else {
+			c.markClosed(errors.New("server sent fix logout"))
+		}
+	}
+	return msg, nil
 }
 
 // Logon sends Logon (35=A) and waits for the server Logon reply.
@@ -387,5 +452,6 @@ func (c *Client) Close() error {
 	if c == nil || c.conn == nil {
 		return nil
 	}
+	c.markClosed(errors.New("fix client closed"))
 	return c.conn.Close()
 }
