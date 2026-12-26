@@ -9,10 +9,18 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 
 	"github.com/coder/websocket"
 	"github.com/quantstratum/xynthex-go/types"
 )
+
+const readQueueCapacity = 1024
+
+type readItem struct {
+	msg ServerMessage
+	err error
+}
 
 // DialOptions configures WebSocket dialing and authentication.
 type DialOptions struct {
@@ -23,10 +31,26 @@ type DialOptions struct {
 }
 
 // Client is a connected Xynthex WebSocket client.
+//
+// After Dial completes the Hello/Welcome handshake, Client runs a background
+// reader goroutine that continuously reads from the connection so server Ping
+// frames are answered with Pong automatically even while the caller is not
+// calling ReadMessage. Incoming text frames are queued for ReadMessage, and
+// peer disconnects mark the client closed so subsequent sends fail immediately.
 type Client struct {
 	conn    *websocket.Conn
 	writeMu sync.Mutex
 	welcome *WelcomeMsg
+
+	readCtx    context.Context
+	readCancel context.CancelFunc
+	readCh     chan readItem
+	doneCh     chan struct{}
+
+	closed    atomic.Bool
+	closeMu   sync.Mutex
+	closeErr  error
+	closeOnce sync.Once
 }
 
 // Dial connects to the Xynthex WebSocket gateway, performs the Hello/Welcome
@@ -56,7 +80,7 @@ func Dial(ctx context.Context, opts DialOptions) (*Client, *WelcomeMsg, error) {
 		return nil, nil, err
 	}
 
-	msg, err := c.ReadMessage(ctx)
+	msg, err := c.readMessageDirect(ctx)
 	if err != nil {
 		_ = conn.Close(websocket.StatusInternalError, "welcome failed")
 		return nil, nil, fmt.Errorf("ws await welcome: %w", err)
@@ -64,6 +88,7 @@ func Dial(ctx context.Context, opts DialOptions) (*Client, *WelcomeMsg, error) {
 	switch m := msg.(type) {
 	case *WelcomeMsg:
 		c.welcome = m
+		c.startReader()
 		return c, m, nil
 	case *ErrorMsg:
 		_ = conn.Close(websocket.StatusNormalClosure, "rejected")
@@ -74,6 +99,71 @@ func Dial(ctx context.Context, opts DialOptions) (*Client, *WelcomeMsg, error) {
 	}
 }
 
+func (c *Client) startReader() {
+	c.readCtx, c.readCancel = context.WithCancel(context.Background())
+	c.readCh = make(chan readItem, readQueueCapacity)
+	c.doneCh = make(chan struct{})
+	go c.readLoop()
+}
+
+func (c *Client) readLoop() {
+	defer close(c.doneCh)
+	defer close(c.readCh)
+	for {
+		msgType, data, err := c.conn.Read(c.readCtx)
+		if err != nil {
+			readErr := fmt.Errorf("read ws frame: %w", err)
+			c.markClosed(readErr)
+			select {
+			case c.readCh <- readItem{err: readErr}:
+			case <-c.readCtx.Done():
+			}
+			return
+		}
+		var item readItem
+		if msgType != websocket.MessageText {
+			item.err = fmt.Errorf("unexpected ws message type %v", msgType)
+		} else {
+			item.msg, item.err = DecodeServerMessage(data)
+		}
+		select {
+		case c.readCh <- item:
+		case <-c.readCtx.Done():
+			return
+		}
+	}
+}
+
+func (c *Client) markClosed(err error) {
+	c.closeMu.Lock()
+	if c.closeErr == nil {
+		c.closeErr = err
+	}
+	c.closeMu.Unlock()
+	c.closed.Store(true)
+}
+
+func (c *Client) closedError() error {
+	c.closeMu.Lock()
+	err := c.closeErr
+	c.closeMu.Unlock()
+	if err == nil {
+		return errors.New("ws connection closed")
+	}
+	return err
+}
+
+func (c *Client) readMessageDirect(ctx context.Context) (ServerMessage, error) {
+	msgType, data, err := c.conn.Read(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read ws frame: %w", err)
+	}
+	if msgType != websocket.MessageText {
+		return nil, fmt.Errorf("unexpected ws message type %v", msgType)
+	}
+	return DecodeServerMessage(data)
+}
+
 // Welcome returns the WelcomeMsg received during Dial.
 func (c *Client) Welcome() *WelcomeMsg {
 	return c.welcome
@@ -81,6 +171,9 @@ func (c *Client) Welcome() *WelcomeMsg {
 
 // SendFrame marshals v to JSON and writes it as a single UTF-8 text frame.
 func (c *Client) SendFrame(ctx context.Context, v any) error {
+	if c.closed.Load() {
+		return fmt.Errorf("write ws frame: %w", c.closedError())
+	}
 	payload, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("marshal ws frame: %w", err)
@@ -90,6 +183,9 @@ func (c *Client) SendFrame(ctx context.Context, v any) error {
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	if c.closed.Load() {
+		return fmt.Errorf("write ws frame: %w", c.closedError())
+	}
 	if err := c.conn.Write(ctx, websocket.MessageText, payload); err != nil {
 		return fmt.Errorf("write ws frame: %w", err)
 	}
@@ -98,14 +194,24 @@ func (c *Client) SendFrame(ctx context.Context, v any) error {
 
 // ReadMessage reads the next WebSocket text frame and decodes it into a typed ServerMessage.
 func (c *Client) ReadMessage(ctx context.Context) (ServerMessage, error) {
-	msgType, data, err := c.conn.Read(ctx)
-	if err != nil {
+	if c.readCh == nil {
+		return c.readMessageDirect(ctx)
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("read ws frame: %w", err)
 	}
-	if msgType != websocket.MessageText {
-		return nil, fmt.Errorf("unexpected ws message type %v", msgType)
+	select {
+	case <-ctx.Done():
+		return nil, fmt.Errorf("read ws frame: %w", ctx.Err())
+	case item, ok := <-c.readCh:
+		if !ok {
+			return nil, c.closedError()
+		}
+		if item.err != nil {
+			return nil, item.err
+		}
+		return item.msg, nil
 	}
-	return DecodeServerMessage(data)
 }
 
 // Hello sends the handshake frame.
@@ -213,14 +319,24 @@ func (c *Client) MassCancel(ctx context.Context, req MassCancelReq) error {
 	return c.SendFrame(ctx, req)
 }
 
-// Close cleanly closes the WebSocket connection.
+// Close cleanly closes the WebSocket connection and stops the background reader.
 func (c *Client) Close() error {
 	if c == nil || c.conn == nil {
 		return nil
 	}
-	err := c.conn.Close(websocket.StatusNormalClosure, "client closing")
-	if errors.Is(err, context.Canceled) {
-		return nil
-	}
-	return err
+	var closeErr error
+	c.closeOnce.Do(func() {
+		c.markClosed(errors.New("ws client closed"))
+		err := c.conn.Close(websocket.StatusNormalClosure, "client closing")
+		if err != nil && !errors.Is(err, context.Canceled) {
+			closeErr = err
+		}
+		if c.readCancel != nil {
+			c.readCancel()
+		}
+		if c.doneCh != nil {
+			<-c.doneCh
+		}
+	})
+	return closeErr
 }

@@ -5,6 +5,7 @@ package sbe
 import (
 	"encoding/binary"
 	"fmt"
+	"strconv"
 )
 
 // FIXP template IDs (Schema 2748, Version 0).
@@ -33,6 +34,44 @@ const (
 	FIXPFlowIdempotent  uint8 = 1
 	FIXPFlowUnsequenced uint8 = 2
 )
+
+// FIXPNegotiationRejectCodeName returns the FIXP NegotiationReject code name
+// for known codes (0..3), or the numeric code string for unknown codes.
+func FIXPNegotiationRejectCodeName(code uint8) string {
+	switch code {
+	case 0:
+		return "Credentials"
+	case 1:
+		return "FlowTypeNotSupported"
+	case 2:
+		return "DuplicateId"
+	case 3:
+		return "Unspecified"
+	default:
+		return strconv.FormatUint(uint64(code), 10)
+	}
+}
+
+// FIXPEstablishmentRejectCodeName returns the FIXP EstablishmentReject code name
+// for known codes (0..5), or the numeric code string for unknown codes.
+func FIXPEstablishmentRejectCodeName(code uint8) string {
+	switch code {
+	case 0:
+		return "Unnegotiated"
+	case 1:
+		return "AlreadyEstablished"
+	case 2:
+		return "SessionBlocked"
+	case 3:
+		return "KeepaliveInterval"
+	case 4:
+		return "Credentials"
+	case 5:
+		return "Unspecified"
+	default:
+		return strconv.FormatUint(uint64(code), 10)
+	}
+}
 
 // FIXPMessage is implemented by all decoded FIXP session messages (schema 2748 v0).
 type FIXPMessage interface {

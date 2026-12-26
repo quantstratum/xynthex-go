@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -870,4 +871,199 @@ func TestOeClientReadTimeoutPreservesPartialFrame(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFIXPRejectCodeNamesAndHandshakeErrors(t *testing.T) {
+	negCases := []struct {
+		code uint8
+		want string
+	}{
+		{0, "Credentials"},
+		{1, "FlowTypeNotSupported"},
+		{2, "DuplicateId"},
+		{3, "Unspecified"},
+		{99, "99"},
+	}
+	for _, tc := range negCases {
+		if got := FIXPNegotiationRejectCodeName(tc.code); got != tc.want {
+			t.Fatalf("FIXPNegotiationRejectCodeName(%d) = %q, want %q", tc.code, got, tc.want)
+		}
+	}
+
+	estCases := []struct {
+		code uint8
+		want string
+	}{
+		{0, "Unnegotiated"},
+		{1, "AlreadyEstablished"},
+		{2, "SessionBlocked"},
+		{3, "KeepaliveInterval"},
+		{4, "Credentials"},
+		{5, "Unspecified"},
+		{42, "42"},
+	}
+	for _, tc := range estCases {
+		if got := FIXPEstablishmentRejectCodeName(tc.code); got != tc.want {
+			t.Fatalf("FIXPEstablishmentRejectCodeName(%d) = %q, want %q", tc.code, got, tc.want)
+		}
+	}
+
+	t.Run("negotiate_reject_credentials_empty_reason", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		clientConn, serverConn := net.Pipe()
+		defer func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		}()
+		go func() {
+			raw, err := ReadSOFH(serverConn)
+			if err != nil {
+				return
+			}
+			negMsg, err := DecodeFIXP(raw)
+			if err != nil {
+				return
+			}
+			neg, ok := negMsg.(*FIXPNegotiate)
+			if !ok {
+				return
+			}
+			rej, _ := (&FIXPNegotiationReject{
+				SessionID:        neg.SessionID,
+				RequestTimestamp: neg.Timestamp,
+				Code:             0,
+				Reason:           "",
+			}).Encode()
+			f, _ := EncodeSOFH(rej)
+			_, _ = serverConn.Write(f)
+		}()
+
+		_, _, err := NewOeClientFromConn(ctx, clientConn, OeDialOptions{
+			Account: 7,
+			Token:   "bad-key",
+			Cod:     types.CodOn,
+		})
+		if err == nil {
+			t.Fatal("expected error for NegotiationReject, got nil")
+		}
+		got := err.Error()
+		want := "sbe-oe Negotiate rejected (Credentials, code 0)"
+		if got != want {
+			t.Fatalf("NegotiationReject error = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("establish_reject_unnegotiated_with_reason", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		clientConn, serverConn := net.Pipe()
+		defer func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		}()
+		go func() {
+			raw, err := ReadSOFH(serverConn)
+			if err != nil {
+				return
+			}
+			negMsg, err := DecodeFIXP(raw)
+			if err != nil {
+				return
+			}
+			neg, ok := negMsg.(*FIXPNegotiate)
+			if !ok {
+				return
+			}
+			resp, _ := (&FIXPNegotiationResponse{
+				SessionID:        neg.SessionID,
+				RequestTimestamp: neg.Timestamp,
+				ServerFlow:       FIXPFlowIdempotent,
+			}).Encode()
+			f, _ := EncodeSOFH(resp)
+			if _, err := serverConn.Write(f); err != nil {
+				return
+			}
+
+			raw, err = ReadSOFH(serverConn)
+			if err != nil {
+				return
+			}
+			estMsg, err := DecodeFIXP(raw)
+			if err != nil {
+				return
+			}
+			est, ok := estMsg.(*FIXPEstablish)
+			if !ok {
+				return
+			}
+			rej, _ := (&FIXPEstablishmentReject{
+				SessionID:        est.SessionID,
+				RequestTimestamp: est.Timestamp,
+				Code:             0,
+				Reason:           "session not negotiated",
+			}).Encode()
+			f, _ = EncodeSOFH(rej)
+			_, _ = serverConn.Write(f)
+		}()
+
+		_, _, err := NewOeClientFromConn(ctx, clientConn, OeDialOptions{
+			Account: 7,
+			Token:   "tok",
+			Cod:     types.CodOn,
+		})
+		if err == nil {
+			t.Fatal("expected error for EstablishmentReject, got nil")
+		}
+		got := err.Error()
+		want := "sbe-oe Establish rejected (Unnegotiated, code 0): session not negotiated"
+		if got != want {
+			t.Fatalf("EstablishmentReject error = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("negotiate_reject_unknown_code", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		clientConn, serverConn := net.Pipe()
+		defer func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		}()
+		go func() {
+			raw, err := ReadSOFH(serverConn)
+			if err != nil {
+				return
+			}
+			negMsg, err := DecodeFIXP(raw)
+			if err != nil {
+				return
+			}
+			neg, ok := negMsg.(*FIXPNegotiate)
+			if !ok {
+				return
+			}
+			rej, _ := (&FIXPNegotiationReject{
+				SessionID:        neg.SessionID,
+				RequestTimestamp: neg.Timestamp,
+				Code:             99,
+				Reason:           "",
+			}).Encode()
+			f, _ := EncodeSOFH(rej)
+			_, _ = serverConn.Write(f)
+		}()
+
+		_, _, err := NewOeClientFromConn(ctx, clientConn, OeDialOptions{
+			Account: 7,
+			Token:   "tok",
+			Cod:     types.CodOn,
+		})
+		if err == nil {
+			t.Fatal("expected error for unknown NegotiationReject code, got nil")
+		}
+		got := err.Error()
+		if !strings.Contains(got, "Negotiate") || !strings.Contains(got, "99") {
+			t.Fatalf("unexpected unknown code error: %q", got)
+		}
+	})
 }
