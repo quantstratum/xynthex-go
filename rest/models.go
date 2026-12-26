@@ -411,7 +411,9 @@ type TriggerRow struct {
 	Price      types.Uint128 `json:"price"`
 	Tif        string        `json:"tif"`
 	ReduceOnly bool          `json:"reduceOnly"`
-	OCO        types.U64     `json:"oco"`
+	// OCO is a shared OCO group identifier across sibling trigger legs (0 if none).
+	// Manually cancelling one leg does not cancel the other leg.
+	OCO types.U64 `json:"oco"`
 }
 
 // TriggersAnswer is returned by GET /api/v1/triggers.
@@ -529,7 +531,9 @@ type PlaceTriggerBody struct {
 	Price      *types.Uint128 `json:"price,omitempty"`
 	Tif        string         `json:"tif,omitempty"`
 	ReduceOnly bool           `json:"reduceOnly,omitempty"`
-	OCO        *types.U64     `json:"oco,omitempty"`
+	// OCO is a shared OCO group identifier across sibling trigger legs (nil or 0 if none).
+	// Manually cancelling one leg does not cancel the other leg.
+	OCO *types.U64 `json:"oco,omitempty"`
 }
 
 // FillsQuery carries optional query parameters for GET /api/v1/fills.

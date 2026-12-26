@@ -34,7 +34,7 @@ type NewOrderSingleRequest struct {
 	TimeInForce   string // "1"=GTC, "3"=IOC, "4"=FOK
 	ExecInst      string // "6"=post-only, "E"=reduce-only, "6 E"=both
 	TriggerSource *types.TriggerSource
-	OcoGroup      *uint64 // optional tag 20021 on trigger D (absent/"0" for none)
+	OcoGroup      *uint64 // optional tag 20021: shared OCO group identifier across sibling legs (absent/"0" for none)
 	TransactTime  time.Time
 }
 

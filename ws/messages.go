@@ -113,7 +113,9 @@ type PlaceTriggerReq struct {
 	Price      types.Uint128 `json:"price"`
 	Tif        string        `json:"tif"`
 	ReduceOnly bool          `json:"reduceOnly"`
-	OCO        types.U64     `json:"oco"`
+	// OCO is a shared OCO group identifier across sibling trigger legs (0 if none).
+	// Manually cancelling one leg does not cancel the other leg.
+	OCO types.U64 `json:"oco"`
 }
 
 // CancelTriggerReq cancels an open trigger order by clOrdId.
@@ -583,7 +585,9 @@ type TriggerAcceptedMsg struct {
 	Price      types.Uint128 `json:"price"`
 	Tif        string        `json:"tif"`
 	ReduceOnly bool          `json:"reduceOnly"`
-	OCO        types.U64     `json:"oco"`
+	// OCO is a shared OCO group identifier across sibling trigger legs (0 if none).
+	// Manually cancelling one leg does not cancel the other leg.
+	OCO types.U64 `json:"oco"`
 }
 
 func (m *TriggerAcceptedMsg) MessageType() string { return "triggerAccepted" }

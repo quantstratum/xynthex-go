@@ -22,6 +22,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 | `xynthex-go` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
 |---|---|---|---|---|
+| `v0.8.x` | `1.2.61` | `1.2.61` (24 trading + 11 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `v0.7.x` | `1.2.61` | `1.2.61` (24 trading + 11 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `v0.6.x` | `1.2.37` | `1.2.37` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `v0.5.x` | `1.2.20` | `1.2.20` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
@@ -33,6 +34,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 ## Key Features
 
 - **Complete Coverage of Account Management and All Five TLS Gateways (Xynthex v1.2.61)**:
+  - **Composite Trading Actions (`trading`)**: Pure exact-integer planners (`PlanClosePosition`, `PlanCloseAll`, `BuildTpSlTickets`) plus `RestTrader` and `WsTrader` orchestrators for `ClosePosition`, `CloseAllPositions`, multi-session `CancelAllOrders`, `PlaceTpSl` with automatic OCO rollback on partial rejection, `ReplaceTriggers` (place new `ReduceOnly` triggers first; cancel old only if all new are accepted), and strictly opt-in `PlaceTriggersAgain`.
   - **Auth & API Keys (`auth`)**: Concurrency-safe HTTPS client for `/auth/*` covering guest onboarding (`CreateGuest`), session logout (`Logout`), account profile and preferences (`Me`, `UpdateAccount`), test-fund deposits (`Deposit` with exact `int64` quanta bounds validation), API key lifecycle (`ListAPIKeys`, `CreateAPIKey`, `RevokeAPIKey` with `allowSelf`), short-lived gateway tokens (`GatewayToken`), and one-call `BootstrapGuest` provisioning. Secrets (`Token`, `xynthex_session` cookie, Bearer API key) are redacted in `String()` and `GoString()`.
   - **REST (`rest`)**: Typed client for public endpoint discovery (`/auth/config`), venue status (including typed `HistoryStatus` with `AccountDropped`), OpenAPI 3.1.0 schema, run history (`Runs` via `GET /api/v1/runs`), instruments (with `RunID`), L2 books, trades, OHLCV candles, index series, marks, funding, account summary (`Account` via `GET /api/v1/account`, including `ClosedTotals` via `collateral.closed`, `PreviousRun`, and `SettledRow.AtRunStart`), open positions and option Greeks (`Positions` via `GET /api/v1/positions`, `Position` via `GET /api/v1/positions/{positionId}`), account equity, REST order entry (`GET`/`POST`/`PUT`/`DELETE /api/v1/orders`, `/api/v1/client-orders`, supporting either `Instrument` or `Symbol` on `NewOrderBody`), mass cancel, trigger placement/cancellation, fills (including `FillsQuery.ADL` and `FillsQuery.RunID` filtering), and session management.
   - **WebSocket (`ws`)**: Full-duplex JSON streaming for L2 snapshots/deltas, trades, reference feeds, definitions, account state (including per-position snapshots and `ClosedTotals` via `collateral.closed` in `collateral` and `accountSnapshot.collateral`), order entry (including `postOnly`, `reduceOnly`, and session takeover via `OpenSessionWithTakeover` / `types.WSCloseReasonTakenOver`), mass cancel (`massCancel`, `massCancelReport`, `massCancelRejected`), conditional triggers, and execution report replay.
@@ -43,8 +45,8 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
   - All prices, quantities, cash quanta, ticks, and scaled decimals are represented using exact integer and decimal primitives (`types.U64`, `types.I64`, `types.Uint128`, `types.Int128`, `types.Dec128`).
   - Lossless round-tripping across JSON decimal strings, FIX decimal tags, and little-endian SBE binary fields.
 - **Stdlib-First Minimal Dependency Footprint**:
-  - Five of the six packages (`types`, `auth`, `rest`, `fix`, `sbe`) use **zero third-party dependencies**, relying exclusively on the Go standard library (`net/http`, `crypto/tls`, `encoding/binary`, `math/big`).
-  - Only `ws` depends on a single external module (`github.com/coder/websocket`).
+  - Five of the seven packages (`types`, `auth`, `rest`, `fix`, `sbe`) use **zero third-party dependencies**, relying exclusively on the Go standard library (`net/http`, `crypto/tls`, `encoding/binary`, `math/big`).
+  - Only `ws` (and `trading`, which wraps `rest` and `ws`) depends on a single external module (`github.com/coder/websocket`).
 - **`context.Context` Everywhere**:
   - Every network dial, handshake, HTTP request, and framed read/write honors `context.Context` cancellation and deadlines.
 - **Unified S1 Reason Codes (`0..34`) & Cancel Reasons (`0..12`)**:
@@ -86,6 +88,7 @@ flowchart LR
 | `auth` | `github.com/quantstratum/xynthex-go/auth` | Concurrency-safe HTTPS account and API key client (`/auth/*`), in-memory session cookie handling, secret redaction, and `BootstrapGuest` helper | None (stdlib only) |
 | `rest` | `github.com/quantstratum/xynthex-go/rest` | Concurrency-safe HTTPS REST client for `/auth/config` and all `/api/v1/*` market-data, account/positions, order-entry, trigger, fill (`adl`), and session endpoints | None (stdlib only) |
 | `ws` | `github.com/quantstratum/xynthex-go/ws` | Typed WebSocket client covering `Hello`/`Welcome` handshake, market-data subscriptions, order entry, mass cancel, triggers, and replay | `github.com/coder/websocket` |
+| `trading` | `github.com/quantstratum/xynthex-go/trading` | Pure exact-integer close and TP/SL planners plus `RestTrader` and `WsTrader` composite trading actions (close, close all, multi-session cancel all, TP/SL OCO, replace triggers, opt-in re-place) | `github.com/coder/websocket` (via `ws`) |
 | `fix` | `github.com/quantstratum/xynthex-go/fix` | FIX 4.4 `SOH` wire codec, checksum and length validation, typed message parser, and TLS TCP order-entry client (including `q`/`r` mass cancel and `20021` OCO) | None (stdlib only) |
 | `sbe` | `github.com/quantstratum/xynthex-go/sbe` | SOFH and 4B-LE framing, FIXP (`2748` v0) session codec, SBE-MD (`1..24`) and SBE-OE (`100..130`) codecs (`22617` v4), and TLS clients | None (stdlib only) |
 
@@ -121,7 +124,7 @@ Handshake responses across every gateway (`rest.RunAnswer`, `ws.WelcomeMsg`, `fi
 Requires **Go 1.27** or newer (matching [`go.mod`](./go.mod)):
 
 ```sh
-go get github.com/quantstratum/xynthex-go@v0.7.2
+go get github.com/quantstratum/xynthex-go@v0.8.0
 ```
 
 ## Google Sign-In vs. Guest Bootstrap
@@ -129,7 +132,7 @@ go get github.com/quantstratum/xynthex-go@v0.7.2
 - **Temporary Guest Accounts (Zero Browser Setup)**: Call `auth.BootstrapGuest(ctx, types.DefaultRESTBaseURL, opts)` to create a temporary 24-hour guest account, optionally update its role/cancel-on-disconnect preferences and deposit test funds, mint an Ed25519 API key, and receive a ready-to-use `rest.Client`. Note that calling `sess.Auth.Logout(ctx)` on a guest account permanently deletes the guest account and revokes all of its API keys.
 - **Persistent Google Accounts (Browser-Only OIDC)**: Google sign-in (`/auth/google/login` and `/auth/google/callback`) uses browser OIDC with PKCE and cannot be automated from a script. Sign in once at [https://xynthex.quantstratum.com](https://xynthex.quantstratum.com), create a personal API key with the `account` scope (plus `trade` if you also want to trade with it), and pass it to `auth.NewClient(types.DefaultRESTBaseURL, auth.WithAPIKey(os.Getenv("XYNTHEX_ACCOUNT_KEY")))`.
 
-## Web-to-Client Action Mapping
+## Web Action Parity
 
 | Web App Action | HTTP / Protocol Route | `xynthex-go` Method |
 |---|---|---|
@@ -145,9 +148,24 @@ go get github.com/quantstratum/xynthex-go@v0.7.2
 | Discover endpoints & auth modes | `GET /auth/config` | `auth.Client.Config(ctx)` / `rest.Client.AuthConfig(ctx)` |
 | Venue status & active run | `GET /api/v1/status`, `GET /api/v1/run` | `rest.Client.Status(ctx)`, `rest.Client.Run(ctx)` |
 | Account balances, positions & fills | `GET /api/v1/account`, `/positions`, `/fills` | `rest.Client.Account(ctx)`, `Positions(ctx, ...)`, `Fills(ctx, ...)` |
-| Place / replace / cancel orders | `POST`/`PUT`/`DELETE /api/v1/orders` | `rest.Client.PlaceOrder`, `ReplaceOrder`, `CancelOrder`, `MassCancel` |
+| Place / replace / cancel orders | `POST`/`PUT`/`DELETE /api/v1/orders` | `rest.Client.PlaceOrder`, `ReplaceOrderByID`, `CancelOrderByID`, `MassCancelOrders` |
 | Live orderbook & execution stream | `WSS /ws` | `ws.Dial(ctx, ...)`, `Subscribe`, `OpenSession`, `NewOrder`, `MassCancel` |
 | Low-latency binary / FIX order entry | TLS `:9878`, `:9879`, `:9880` | `fix.Dial`, `sbe.DialOE`, `sbe.DialMD` |
+| Plan single position close (dust allowed, spot excluded, oversize skip/split) | Pure planner | `trading.PlanClosePosition(pos, meta, splitOversize)` |
+| Plan close all positions (optional instrument filter) | Pure planner | `trading.PlanCloseAll(positions, instruments, opts)` |
+| Build TP/SL trigger tickets (long/short operator mapping) | Pure planner | `trading.BuildTpSlTickets(req)` |
+| Close single position at market (`reduceOnly`) | `POST /api/v1/orders` or WS `newOrder` | `trading.RestTrader.ClosePosition`, `trading.WsTrader.ClosePosition` |
+| Close all open positions at market (`reduceOnly`) | `POST /api/v1/orders` or WS `newOrder` | `trading.RestTrader.CloseAllPositions`, `trading.WsTrader.CloseAllPositions` |
+| Cancel all account orders across sessions | `DELETE /api/v1/orders` + `/{orderId}` or WS `massCancel` + `cancelOrder` | `trading.RestTrader.CancelAllOrders`, `trading.WsTrader.CancelAllOrders` |
+| Place TP/SL triggers (1 leg or 2-leg OCO with rollback) | `POST`/`DELETE /api/v1/triggers` or WS `placeTrigger`/`cancelTrigger` | `trading.RestTrader.PlaceTpSl`, `trading.WsTrader.PlaceTpSl` |
+| Replace TP/SL triggers safely (new first, cancel old after) | `POST`/`DELETE /api/v1/triggers` or WS `placeTrigger`/`cancelTrigger` | `trading.RestTrader.ReplaceTriggers`, `trading.WsTrader.ReplaceTriggers` |
+| Re-place trigger groups (strictly opt-in) | `POST`/`DELETE /api/v1/triggers` or WS `placeTrigger`/`cancelTrigger` | `trading.RestTrader.PlaceTriggersAgain`, `trading.WsTrader.PlaceTriggersAgain` |
+
+### Trigger & OCO Venue Rules
+
+- **Session-bound trigger cancellation**: A trigger can only be cancelled from the same session that placed it (the WebSocket session that placed it, or the REST session if placed via REST).
+- **Shared OCO group identifier**: The `oco` field is a shared OCO group identifier across sibling trigger legs (`0` if none; `trading` sets `oco` to the first leg's `ClOrdID`). Manually cancelling one leg of an OCO pair does **not** cancel the other leg; only a firing leg causes the venue to cancel the rest of the OCO group.
+- **Opt-in trigger re-placement**: `PlaceTriggersAgain` is strictly opt-in and never runs automatically.
 
 ## Quick Start
 
@@ -209,7 +227,75 @@ func main() {
 
 Set your Ed25519 API key in `XYNTHEX_TOKEN` (and numeric account ID for FIX / SBE-OE) for the gateway examples below. All clients default to the live TLS endpoints at `xynthex.quantstratum.com`.
 
-### 1. REST API (`rest`)
+### 1. Composite Trading Actions (`trading`)
+
+This example bootstraps a temporary guest account, runs composite REST trading actions (TP/SL OCO placement, safe trigger replacement, multi-session cancel all, and close all), and cleans up the guest account on exit:
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/quantstratum/xynthex-go/auth"
+	"github.com/quantstratum/xynthex-go/trading"
+	"github.com/quantstratum/xynthex-go/types"
+)
+
+func main() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	cash := int64(10_000_000_000) // 10,000 USDC in 10^-6 quanta
+	sess, err := auth.BootstrapGuest(ctx, types.DefaultRESTBaseURL, &auth.BootstrapGuestOptions{
+		Cash:  &cash,
+		Label: "phase2-composite-demo",
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer func() {
+		_, _ = sess.Auth.Logout(context.Background())
+	}()
+
+	trader := trading.NewRestTrader(sess.REST, 1000)
+
+	// Cancel all open orders across sessions (mass cancel own + individual for others).
+	cancelRes, err := trader.CancelAllOrders(ctx, trading.CancelAllOptions{})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("mass cancelled=%d individual=%d\n",
+		cancelRes.MassCancelledCount, len(cancelRes.IndividualCancelled))
+
+	// Plan and close all non-spot positions at market (omitting tif on REST).
+	closeRes, err := trader.CloseAllPositions(ctx, trading.CloseOptions{SplitOversize: true})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("close orders sent=%d skipped=%d failures=%d\n",
+		len(closeRes.Sent), len(closeRes.Skipped), len(closeRes.Failures))
+
+	// Build TP/SL tickets (pure planner, exact uint128 ticks).
+	tp := types.Uint128FromUint64(12000)
+	sl := types.Uint128FromUint64(9500)
+	tickets, err := trading.BuildTpSlTickets(trading.TpSlRequest{
+		Instrument:   1,
+		PositionLots: 10,
+		TakeProfit:   &tp,
+		StopLoss:     &sl,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("planned %d TP/SL trigger legs\n", len(tickets))
+}
+```
+
+### 2. REST API (`rest`)
 
 ```go
 package main
@@ -296,7 +382,7 @@ func main() {
 }
 ```
 
-### 2. WebSocket (`ws`)
+### 3. WebSocket (`ws`)
 
 ```go
 client, welcome, err := ws.Dial(ctx, ws.DialOptions{
@@ -335,7 +421,7 @@ if err != nil {
 fmt.Printf("received ws message type=%s\n", msg.MessageType())
 ```
 
-### 3. FIX 4.4 Order Entry (`fix`)
+### 4. FIX 4.4 Order Entry (`fix`)
 
 Keeping a FIX 4.4 session alive is the application's responsibility. `fix.Client` does not run a background heartbeat loop; during idle periods, the caller must send a Heartbeat (`35=0`) via `client.Heartbeat(ctx, "")` within the negotiated `HeartBtInt` interval (seconds; defaults to `30` via `fix.LogonRequest.HeartBtInt` and returned in `ack.HeartBtInt`), and echo `TestReqID` via `client.Heartbeat(ctx, tr.TestReqID)` whenever a `*fix.TestRequestMessage` (`35=1`) arrives. Sending at half the negotiated interval keeps an idle session alive reliably.
 
@@ -406,7 +492,7 @@ stopHB()
 _ = client.Logout(ctx, "done")
 ```
 
-### 4. SBE Market Data (`sbe.MdClient`)
+### 5. SBE Market Data (`sbe.MdClient`)
 
 ```go
 md, ack, err := sbe.DialMD(ctx, sbe.MdDialOptions{
@@ -434,7 +520,7 @@ if err != nil {
 fmt.Printf("received SBE-MD template=%d\n", msg.MDTemplateID())
 ```
 
-### 5. SBE Order Entry / FIXP (`sbe.OeClient`)
+### 6. SBE Order Entry / FIXP (`sbe.OeClient`)
 
 Keeping an SBE Order Entry (FIXP) session alive is the application's responsibility. `sbe.OeClient` does not run a background keepalive loop; during idle periods, the caller must call `oe.SendHeartbeat(ctx)` within the negotiated `KeepaliveInterval` (milliseconds; defaults to `5000` via `sbe.OeDialOptions.KeepaliveInterval` and returned in `estAck.KeepaliveInterval`). `SendHeartbeat` sends FIXP `Sequence (8)` with the current `NextSeqNo` on an idempotent flow (the default) or `UnsequencedHeartbeat (10)` on an unsequenced flow. Sending at half the negotiated interval prevents the venue from terminating an idle session with a lapsed keepalive.
 
@@ -508,6 +594,7 @@ xynthex-go/
 ├── auth/                 # HTTPS account & API key client (/auth/*), cookie handling, BootstrapGuest
 ├── rest/                 # HTTPS REST client (/auth/config, /api/v1/*) and JSON response models
 ├── ws/                   # WSS client, Hello/Welcome handshake, market data, orders, and triggers
+├── trading/              # Pure close & TP/SL planners, RestTrader and WsTrader composite actions
 ├── fix/                  # FIX 4.4 SOH codec, checksum validation, message parser, and TLS client
 ├── sbe/                  # SOFH/4B-LE framing, FIXP (2748 v0), SBE-MD (1..24), SBE-OE (100..130), TLS clients
 ├── rules/                # Repository engineering standards (global_rules.md)
