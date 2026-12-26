@@ -49,7 +49,6 @@ type Client struct {
 
 	livenessTimeout  atomic.Int64 // nanoseconds; <= 0 disables liveness timeout
 	livenessOverride atomic.Bool
-	lastRead         time.Time // guarded by readMu
 
 	closed   atomic.Bool
 	closeMu  sync.Mutex
@@ -129,11 +128,7 @@ func (c *Client) applyReadDeadline(ctx context.Context) (bool, error) {
 		hasDeadline = true
 	}
 	if limit := time.Duration(c.livenessTimeout.Load()); limit > 0 {
-		base := c.lastRead
-		if base.IsZero() {
-			base = time.Now()
-		}
-		liveDL := base.Add(limit)
+		liveDL := time.Now().Add(limit)
 		if !hasDeadline || !deadline.Before(liveDL) {
 			deadline = liveDL
 			hasDeadline = true
@@ -208,6 +203,10 @@ func (c *Client) ReadMessage(ctx context.Context) (Message, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
 
+	if c.closed.Load() {
+		return nil, fmt.Errorf("read fix frame: %w", c.closedError())
+	}
+
 	usedLiveness, err := c.applyReadDeadline(ctx)
 	if err != nil {
 		if !isTimeoutError(err) {
@@ -228,7 +227,6 @@ func (c *Client) ReadMessage(ctx context.Context) (Message, error) {
 		}
 		return nil, readErr
 	}
-	c.lastRead = time.Now()
 	raw, err := Decode(frame)
 	if err != nil {
 		return nil, err

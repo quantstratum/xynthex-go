@@ -681,7 +681,11 @@ func TestFIXSilentCutDetection(t *testing.T) {
 		if _, err := client.Logon(ctx, LogonRequest{AccountID: 7, Token: "tok", HeartBtInt: 30}); err != nil {
 			t.Fatalf("Logon: %v", err)
 		}
-		client.SetLivenessTimeout(150 * time.Millisecond)
+		const limit = 150 * time.Millisecond
+		client.SetLivenessTimeout(limit)
+
+		// Pause before reading to confirm silence is counted from the start of the read wait.
+		time.Sleep(80 * time.Millisecond)
 
 		start := time.Now()
 		_, err := client.ReadMessage(ctx)
@@ -689,8 +693,16 @@ func TestFIXSilentCutDetection(t *testing.T) {
 		if !errors.Is(err, ErrHeartbeatTimeout) {
 			t.Fatalf("expected ErrHeartbeatTimeout from ReadMessage, got %v", err)
 		}
+		if elapsed < 80*time.Millisecond {
+			t.Fatalf("ReadMessage timed out too early (%v); silence must be counted from start of read", elapsed)
+		}
 		if elapsed > 2*time.Second {
 			t.Fatalf("ReadMessage took too long to detect silent cut: %v", elapsed)
+		}
+
+		// Subsequent reads must also fail with ErrHeartbeatTimeout.
+		if _, err := client.ReadMessage(ctx); !errors.Is(err, ErrHeartbeatTimeout) || !errors.Is(err, ErrConnectionClosed) {
+			t.Fatalf("expected ErrHeartbeatTimeout and ErrConnectionClosed on subsequent read, got %v", err)
 		}
 
 		_, err = client.NewOrderSingle(ctx, NewOrderSingleRequest{
@@ -704,6 +716,106 @@ func TestFIXSilentCutDetection(t *testing.T) {
 		})
 		if !errors.Is(err, ErrHeartbeatTimeout) || !errors.Is(err, ErrConnectionClosed) {
 			t.Fatalf("expected ErrHeartbeatTimeout and ErrConnectionClosed on send, got %v", err)
+		}
+	})
+
+	t.Run("paused_reads_longer_than_limit_stay_alive", func(t *testing.T) {
+		clientConn, serverConn := dialLoopbackPair(t)
+		defer func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		}()
+
+		errCh := make(chan error, 1)
+		go func() {
+			defer close(errCh)
+			sr := bufio.NewReader(serverConn)
+			f, err := ReadFrame(sr)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if _, err := Decode(f); err != nil {
+				errCh <- err
+				return
+			}
+			reply, err := Encode(MsgLogon, 1, "XYNTHEX", "ACC7", time.Now().UTC(), []Field{
+				{Tag: TagEncryptMethod, Value: "0"},
+				{Tag: TagHeartBtInt, Value: "30"},
+				{Tag: TagResetSeqNumFlag, Value: "Y"},
+			})
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if _, err := serverConn.Write(reply); err != nil {
+				errCh <- err
+				return
+			}
+
+			// Send 6 heartbeats every 40ms (240ms total) while the client pauses reads.
+			for i := uint64(2); i <= 7; i++ {
+				time.Sleep(40 * time.Millisecond)
+				hb, err := Encode(MsgHeartbeat, i, "XYNTHEX", "ACC7", time.Now().UTC(), nil)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				if _, err := serverConn.Write(hb); err != nil {
+					errCh <- err
+					return
+				}
+			}
+
+			// Expect client's order after resuming reads.
+			f, err = ReadFrame(sr)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			raw, err := Decode(f)
+			if err != nil || raw.MsgType() != MsgNewOrderSingle {
+				errCh <- fmt.Errorf("expected NewOrderSingle, got err=%v", err)
+				return
+			}
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		client := NewClientFromConn(clientConn, DialOptions{AccountID: 7})
+		if _, err := client.Logon(ctx, LogonRequest{AccountID: 7, Token: "tok", HeartBtInt: 30}); err != nil {
+			t.Fatalf("Logon: %v", err)
+		}
+		client.SetLivenessTimeout(120 * time.Millisecond)
+
+		// Pause longer than the 120ms liveness limit while heartbeats accumulate in the socket.
+		time.Sleep(220 * time.Millisecond)
+
+		for i := 0; i < 6; i++ {
+			msg, err := client.ReadMessage(ctx)
+			if err != nil {
+				t.Fatalf("ReadMessage heartbeat %d after pause failed: %v", i+1, err)
+			}
+			if _, ok := msg.(*HeartbeatMessage); !ok {
+				t.Fatalf("expected *HeartbeatMessage, got %T", msg)
+			}
+		}
+
+		if _, err := client.NewOrderSingle(ctx, NewOrderSingleRequest{
+			ClOrdID:     2003,
+			Symbol:      "XYZ-USDC",
+			Side:        types.SideBuy,
+			OrderQty:    10,
+			OrdType:     "2",
+			Price:       "100.00",
+			TimeInForce: types.TifGTC.FIXString(),
+		}); err != nil {
+			t.Fatalf("NewOrderSingle after paused reads failed: %v", err)
+		}
+
+		if err := <-errCh; err != nil {
+			t.Fatalf("server error: %v", err)
 		}
 	})
 
