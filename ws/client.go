@@ -15,7 +15,15 @@ import (
 	"github.com/quantstratum/xynthex-go/types"
 )
 
-const readQueueCapacity = 1024
+// DefaultReadQueueCapacity is the default maximum number of unread WebSocket
+// messages buffered by Client's background reader before the connection is
+// closed with ErrSlowConsumer.
+const DefaultReadQueueCapacity = 4096
+
+// ErrSlowConsumer is returned by ReadMessage and subsequent send methods when
+// the unread message queue fills up and the client closes the connection to
+// keep memory bounded.
+var ErrSlowConsumer = errors.New("ws: slow consumer: unread message queue full")
 
 type readItem struct {
 	msg ServerMessage
@@ -24,10 +32,11 @@ type readItem struct {
 
 // DialOptions configures WebSocket dialing and authentication.
 type DialOptions struct {
-	URL        string
-	Token      string
-	HTTPClient *http.Client
-	HTTPHeader http.Header
+	URL               string
+	Token             string
+	HTTPClient        *http.Client
+	HTTPHeader        http.Header
+	ReadQueueCapacity int
 }
 
 // Client is a connected Xynthex WebSocket client.
@@ -35,8 +44,13 @@ type DialOptions struct {
 // After Dial completes the Hello/Welcome handshake, Client runs a background
 // reader goroutine that continuously reads from the connection so server Ping
 // frames are answered with Pong automatically even while the caller is not
-// calling ReadMessage. Incoming text frames are queued for ReadMessage, and
-// peer disconnects mark the client closed so subsequent sends fail immediately.
+// calling ReadMessage. Incoming text frames are buffered in a bounded queue
+// configured by DialOptions.ReadQueueCapacity (defaulting to
+// DefaultReadQueueCapacity). If the queue fills up because the application
+// reads more slowly than messages arrive, the reader clears the queue, closes
+// the connection, and reports ErrSlowConsumer on the next ReadMessage and on
+// every subsequent send. Peer disconnects also mark the client closed so
+// subsequent sends fail immediately.
 type Client struct {
 	conn    *websocket.Conn
 	writeMu sync.Mutex
@@ -44,8 +58,14 @@ type Client struct {
 
 	readCtx    context.Context
 	readCancel context.CancelFunc
-	readCh     chan readItem
 	doneCh     chan struct{}
+	readLimit  int
+
+	queueMu     sync.Mutex
+	queue       []readItem
+	queueHead   int
+	queueClosed bool
+	queueSignal chan struct{}
 
 	closed    atomic.Bool
 	closeMu   sync.Mutex
@@ -74,7 +94,11 @@ func Dial(ctx context.Context, opts DialOptions) (*Client, *WelcomeMsg, error) {
 	// Allow large snapshot frames up to 4 MiB on read.
 	conn.SetReadLimit(4 * 1024 * 1024)
 
-	c := &Client{conn: conn}
+	readLimit := opts.ReadQueueCapacity
+	if readLimit <= 0 {
+		readLimit = DefaultReadQueueCapacity
+	}
+	c := &Client{conn: conn, readLimit: readLimit}
 	if err := c.Hello(ctx, opts.Token); err != nil {
 		_ = conn.Close(websocket.StatusInternalError, "hello failed")
 		return nil, nil, err
@@ -100,24 +124,33 @@ func Dial(ctx context.Context, opts DialOptions) (*Client, *WelcomeMsg, error) {
 }
 
 func (c *Client) startReader() {
+	if c.readLimit <= 0 {
+		c.readLimit = DefaultReadQueueCapacity
+	}
 	c.readCtx, c.readCancel = context.WithCancel(context.Background())
-	c.readCh = make(chan readItem, readQueueCapacity)
+	c.queueSignal = make(chan struct{}, 1)
 	c.doneCh = make(chan struct{})
 	go c.readLoop()
 }
 
+func (c *Client) signalQueue() {
+	select {
+	case c.queueSignal <- struct{}{}:
+	default:
+	}
+}
+
 func (c *Client) readLoop() {
 	defer close(c.doneCh)
-	defer close(c.readCh)
 	for {
 		msgType, data, err := c.conn.Read(c.readCtx)
 		if err != nil {
 			readErr := fmt.Errorf("read ws frame: %w", err)
+			c.queueMu.Lock()
 			c.markClosed(readErr)
-			select {
-			case c.readCh <- readItem{err: readErr}:
-			case <-c.readCtx.Done():
-			}
+			c.queueClosed = true
+			c.signalQueue()
+			c.queueMu.Unlock()
 			return
 		}
 		var item readItem
@@ -126,11 +159,22 @@ func (c *Client) readLoop() {
 		} else {
 			item.msg, item.err = DecodeServerMessage(data)
 		}
-		select {
-		case c.readCh <- item:
-		case <-c.readCtx.Done():
+		c.queueMu.Lock()
+		if len(c.queue)-c.queueHead >= c.readLimit {
+			slowErr := fmt.Errorf("%w (limit %d)", ErrSlowConsumer, c.readLimit)
+			c.markClosed(slowErr)
+			clear(c.queue)
+			c.queue = nil
+			c.queueHead = 0
+			c.queueClosed = true
+			c.signalQueue()
+			c.queueMu.Unlock()
+			_ = c.conn.Close(websocket.StatusPolicyViolation, "slow consumer")
 			return
 		}
+		c.queue = append(c.queue, item)
+		c.signalQueue()
+		c.queueMu.Unlock()
 	}
 }
 
@@ -187,6 +231,9 @@ func (c *Client) SendFrame(ctx context.Context, v any) error {
 		return fmt.Errorf("write ws frame: %w", c.closedError())
 	}
 	if err := c.conn.Write(ctx, websocket.MessageText, payload); err != nil {
+		if c.closed.Load() {
+			return fmt.Errorf("write ws frame: %w", c.closedError())
+		}
 		return fmt.Errorf("write ws frame: %w", err)
 	}
 	return nil
@@ -194,23 +241,48 @@ func (c *Client) SendFrame(ctx context.Context, v any) error {
 
 // ReadMessage reads the next WebSocket text frame and decodes it into a typed ServerMessage.
 func (c *Client) ReadMessage(ctx context.Context) (ServerMessage, error) {
-	if c.readCh == nil {
+	if c.queueSignal == nil {
 		return c.readMessageDirect(ctx)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("read ws frame: %w", err)
 	}
-	select {
-	case <-ctx.Done():
-		return nil, fmt.Errorf("read ws frame: %w", ctx.Err())
-	case item, ok := <-c.readCh:
-		if !ok {
+	for {
+		c.queueMu.Lock()
+		if c.queueHead < len(c.queue) {
+			item := c.queue[c.queueHead]
+			c.queue[c.queueHead] = readItem{}
+			c.queueHead++
+			if c.queueHead == len(c.queue) {
+				c.queue = c.queue[:0]
+				c.queueHead = 0
+			} else if c.queueHead >= 64 && c.queueHead*2 >= len(c.queue) {
+				n := copy(c.queue, c.queue[c.queueHead:])
+				clear(c.queue[n:])
+				c.queue = c.queue[:n]
+				c.queueHead = 0
+			}
+			if c.queueHead < len(c.queue) {
+				c.signalQueue()
+			}
+			c.queueMu.Unlock()
+			if item.err != nil {
+				return nil, item.err
+			}
+			return item.msg, nil
+		}
+		if c.queueClosed {
+			c.queueMu.Unlock()
 			return nil, c.closedError()
 		}
-		if item.err != nil {
-			return nil, item.err
+		c.queueMu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("read ws frame: %w", ctx.Err())
+		case <-c.queueSignal:
+		case <-c.doneCh:
 		}
-		return item.msg, nil
 	}
 }
 
