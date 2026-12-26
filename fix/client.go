@@ -46,6 +46,7 @@ type Client struct {
 	writeMu sync.Mutex
 	readMu  sync.Mutex
 	nextSeq uint64
+	lastRx  time.Time // guarded by readMu
 
 	livenessTimeout  atomic.Int64 // nanoseconds; <= 0 disables liveness timeout
 	livenessOverride atomic.Bool
@@ -93,14 +94,36 @@ func NewClientFromConn(conn net.Conn, opts DialOptions) *Client {
 	if target == "" {
 		target = types.DefaultFIXTargetCompID
 	}
-	return &Client{
+	c := &Client{
 		conn:         conn,
-		reader:       bufio.NewReaderSize(conn, 16*1024),
 		senderCompID: sender,
 		targetCompID: target,
 		accountID:    opts.AccountID,
 		nextSeq:      1,
+		lastRx:       time.Now(),
 	}
+	c.reader = bufio.NewReaderSize(rxReader{
+		conn: conn,
+		onRx: func() {
+			c.lastRx = time.Now()
+		},
+	}, 16*1024)
+	return c
+}
+
+const livenessProbeTimeout = 10 * time.Millisecond
+
+type rxReader struct {
+	conn net.Conn
+	onRx func()
+}
+
+func (r rxReader) Read(p []byte) (int, error) {
+	n, err := r.conn.Read(p)
+	if n > 0 && r.onRx != nil {
+		r.onRx()
+	}
+	return n, err
 }
 
 func (c *Client) applyWriteDeadline(ctx context.Context) error {
@@ -118,17 +141,45 @@ func (c *Client) SetLivenessTimeout(d time.Duration) {
 	c.livenessTimeout.Store(int64(d))
 }
 
-func (c *Client) applyReadDeadline(ctx context.Context) (bool, error) {
+func (c *Client) prepareLivenessRead(ctx context.Context, limit time.Duration) (usedLiveness bool, heartbeatTimeout bool, err error) {
+	if limit > 0 {
+		if c.reader.Buffered() > 0 {
+			// Data is already waiting in the buffer; renew lastRx before judging silence.
+			c.lastRx = time.Now()
+		} else if time.Since(c.lastRx) >= limit {
+			// Nothing buffered in user space; probe the socket for already-arrived bytes
+			// before declaring a heartbeat timeout.
+			probeDL := time.Now().Add(livenessProbeTimeout)
+			usedProbe := true
+			if ctxDL, ok := ctx.Deadline(); ok && ctxDL.Before(probeDL) {
+				probeDL = ctxDL
+				usedProbe = false
+			}
+			if err := c.conn.SetReadDeadline(probeDL); err != nil {
+				return false, false, err
+			}
+			if _, err := c.reader.Peek(1); err != nil {
+				if isTimeoutError(err) && usedProbe && ctx.Err() == nil {
+					return false, true, nil
+				}
+				return false, false, err
+			}
+			c.lastRx = time.Now()
+		}
+	}
+
 	var deadline time.Time
 	hasDeadline := false
-	usedLiveness := false
-
 	if dl, ok := ctx.Deadline(); ok {
 		deadline = dl
 		hasDeadline = true
 	}
-	if limit := time.Duration(c.livenessTimeout.Load()); limit > 0 {
-		liveDL := time.Now().Add(limit)
+	if limit > 0 {
+		remaining := limit - time.Since(c.lastRx)
+		if remaining <= 0 {
+			remaining = time.Nanosecond
+		}
+		liveDL := time.Now().Add(remaining)
 		if !hasDeadline || !deadline.Before(liveDL) {
 			deadline = liveDL
 			hasDeadline = true
@@ -136,9 +187,9 @@ func (c *Client) applyReadDeadline(ctx context.Context) (bool, error) {
 		}
 	}
 	if hasDeadline {
-		return usedLiveness, c.conn.SetReadDeadline(deadline)
+		return usedLiveness, false, c.conn.SetReadDeadline(deadline)
 	}
-	return false, c.conn.SetReadDeadline(time.Time{})
+	return false, false, c.conn.SetReadDeadline(time.Time{})
 }
 
 func isTimeoutError(err error) bool {
@@ -206,17 +257,27 @@ func (c *Client) ReadMessage(ctx context.Context) (Message, error) {
 	if c.closed.Load() {
 		return nil, fmt.Errorf("read fix frame: %w", c.closedError())
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("read fix frame: %w", err)
+	}
 
-	usedLiveness, err := c.applyReadDeadline(ctx)
+	limit := time.Duration(c.livenessTimeout.Load())
+	usedLiveness, hbTimeout, err := c.prepareLivenessRead(ctx, limit)
+	if hbTimeout {
+		c.markClosed(ErrHeartbeatTimeout)
+		_ = c.conn.Close()
+		return nil, ErrHeartbeatTimeout
+	}
 	if err != nil {
+		readErr := fmt.Errorf("read fix frame: %w", err)
 		if !isTimeoutError(err) {
-			c.markClosed(err)
+			c.markClosed(readErr)
 		}
-		return nil, err
+		return nil, readErr
 	}
 	frame, err := ReadFrame(c.reader)
 	if err != nil {
-		if isTimeoutError(err) && usedLiveness && ctx.Err() == nil {
+		if isTimeoutError(err) && usedLiveness && ctx.Err() == nil && time.Since(c.lastRx) >= limit {
 			c.markClosed(ErrHeartbeatTimeout)
 			_ = c.conn.Close()
 			return nil, ErrHeartbeatTimeout
@@ -227,6 +288,7 @@ func (c *Client) ReadMessage(ctx context.Context) (Message, error) {
 		}
 		return nil, readErr
 	}
+	c.lastRx = time.Now()
 	raw, err := Decode(frame)
 	if err != nil {
 		return nil, err
