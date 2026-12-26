@@ -89,28 +89,72 @@ func EncodeSOFH(payload []byte) ([]byte, error) {
 	return out, nil
 }
 
+// sofhFrameReader reads SOFH-framed SBE payloads while preserving partial reads
+// across read deadlines and timeouts.
+type sofhFrameReader struct {
+	hdr         [SOFHLength]byte
+	hdrRead     int
+	payload     []byte
+	payloadRead int
+}
+
+func (f *sofhFrameReader) reset() {
+	f.hdrRead = 0
+	f.payload = nil
+	f.payloadRead = 0
+}
+
+func (f *sofhFrameReader) ReadFrame(r io.Reader) ([]byte, error) {
+	for f.hdrRead < SOFHLength {
+		n, err := r.Read(f.hdr[f.hdrRead:])
+		f.hdrRead += n
+		if err != nil {
+			if errors.Is(err, io.EOF) && f.hdrRead > 0 {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+	}
+	if f.payload == nil {
+		msgLen := binary.BigEndian.Uint32(f.hdr[0:4])
+		encType := binary.BigEndian.Uint16(f.hdr[4:6])
+		if msgLen < SOFHLength {
+			f.reset()
+			return nil, fmt.Errorf("%w: length %d < %d", ErrBadSOFH, msgLen, SOFHLength)
+		}
+		if msgLen > MaxSBEOEFrameBytes {
+			f.reset()
+			return nil, fmt.Errorf("%w: %d > %d", ErrFrameTooLarge, msgLen, MaxSBEOEFrameBytes)
+		}
+		if encType != SOFHEncodingSBE1LE {
+			f.reset()
+			return nil, fmt.Errorf("%w: encoding 0x%04X != 0x%04X", ErrBadSOFH, encType, SOFHEncodingSBE1LE)
+		}
+		f.payload = make([]byte, int(msgLen)-SOFHLength)
+		f.payloadRead = 0
+	}
+	for f.payloadRead < len(f.payload) {
+		n, err := r.Read(f.payload[f.payloadRead:])
+		f.payloadRead += n
+		if f.payloadRead == len(f.payload) {
+			break
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+	}
+	out := f.payload
+	f.reset()
+	return out, nil
+}
+
 // ReadSOFH reads one SOFH-framed SBE message from r and returns the inner SBE payload.
 func ReadSOFH(r io.Reader) ([]byte, error) {
-	var hdr [SOFHLength]byte
-	if _, err := io.ReadFull(r, hdr[:]); err != nil {
-		return nil, err
-	}
-	msgLen := binary.BigEndian.Uint32(hdr[0:4])
-	encType := binary.BigEndian.Uint16(hdr[4:6])
-	if msgLen < SOFHLength {
-		return nil, fmt.Errorf("%w: length %d < %d", ErrBadSOFH, msgLen, SOFHLength)
-	}
-	if msgLen > MaxSBEOEFrameBytes {
-		return nil, fmt.Errorf("%w: %d > %d", ErrFrameTooLarge, msgLen, MaxSBEOEFrameBytes)
-	}
-	if encType != SOFHEncodingSBE1LE {
-		return nil, fmt.Errorf("%w: encoding 0x%04X != 0x%04X", ErrBadSOFH, encType, SOFHEncodingSBE1LE)
-	}
-	payload := make([]byte, int(msgLen)-SOFHLength)
-	if _, err := io.ReadFull(r, payload); err != nil {
-		return nil, err
-	}
-	return payload, nil
+	var fr sofhFrameReader
+	return fr.ReadFrame(r)
 }
 
 // EncodeMDFrame wraps an SBE payload with a 4-byte little-endian length prefix.
@@ -124,21 +168,63 @@ func EncodeMDFrame(payload []byte) ([]byte, error) {
 	return out, nil
 }
 
+// mdFrameReader reads 4-byte-LE-prefixed SBE market-data payloads while
+// preserving partial reads across read deadlines and timeouts.
+type mdFrameReader struct {
+	hdr         [MDLengthPrefixBytes]byte
+	hdrRead     int
+	payload     []byte
+	payloadRead int
+}
+
+func (f *mdFrameReader) reset() {
+	f.hdrRead = 0
+	f.payload = nil
+	f.payloadRead = 0
+}
+
+func (f *mdFrameReader) ReadFrame(r io.Reader) ([]byte, error) {
+	for f.hdrRead < MDLengthPrefixBytes {
+		n, err := r.Read(f.hdr[f.hdrRead:])
+		f.hdrRead += n
+		if err != nil {
+			if errors.Is(err, io.EOF) && f.hdrRead > 0 {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+	}
+	if f.payload == nil {
+		n := binary.LittleEndian.Uint32(f.hdr[:])
+		if n == 0 || n > MaxSBEMDFrameBytes {
+			f.reset()
+			return nil, fmt.Errorf("%w: md length %d", ErrFrameTooLarge, n)
+		}
+		f.payload = make([]byte, int(n))
+		f.payloadRead = 0
+	}
+	for f.payloadRead < len(f.payload) {
+		n, err := r.Read(f.payload[f.payloadRead:])
+		f.payloadRead += n
+		if f.payloadRead == len(f.payload) {
+			break
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+	}
+	out := f.payload
+	f.reset()
+	return out, nil
+}
+
 // ReadMDFrame reads one 4-byte-LE-prefixed SBE market-data payload from r.
 func ReadMDFrame(r io.Reader) ([]byte, error) {
-	var prefix [MDLengthPrefixBytes]byte
-	if _, err := io.ReadFull(r, prefix[:]); err != nil {
-		return nil, err
-	}
-	n := binary.LittleEndian.Uint32(prefix[:])
-	if n == 0 || n > MaxSBEMDFrameBytes {
-		return nil, fmt.Errorf("%w: md length %d", ErrFrameTooLarge, n)
-	}
-	payload := make([]byte, int(n))
-	if _, err := io.ReadFull(r, payload); err != nil {
-		return nil, err
-	}
-	return payload, nil
+	var fr mdFrameReader
+	return fr.ReadFrame(r)
 }
 
 // Low-level checked composite encoders/decoders.

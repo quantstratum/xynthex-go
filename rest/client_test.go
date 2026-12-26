@@ -3,6 +3,7 @@
 package rest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -54,34 +55,34 @@ func TestRESTClientEndpoints(t *testing.T) {
 		_, _ = w.Write([]byte(`{"reference":{"refSeq":"9","index":{"eventT":"100","value":"100.25","stale":false},"forwards":[],"fixings":[]},"settlements":[],"feedSeq":"42","releaseT":"1000000"}`))
 	}))
 	mux.HandleFunc("/api/v1/marks", requireAuth(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"marks":[{"instrument":1,"instSeq":"2","eventT":"100","value":"100.50"}],"feedSeq":"42","releaseT":"1000000"}`))
+		_, _ = w.Write([]byte(`{"marks":[{"instrument":1,"instSeq":"2","value":"100.50","openInterest":null,"status":"Active"}],"feedSeq":"42","releaseT":"1000000"}`))
 	}))
 	mux.HandleFunc("/api/v1/funding/2", requireAuth(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"instrument":2,"funding":{"instrument":2,"instSeq":"3","eventT":"200","rate":"0.0001","premium":"0.00005","interest":"0.00005","mark":"100.50"},"predicted":{"rate":"0.00012"},"feedSeq":"42","releaseT":"1000000"}`))
+		_, _ = w.Write([]byte(`{"instrument":2,"funding":{"t":"200","rate":"0.0001","premium":"0.00005","interest":"0.00005","mark":"100.50"},"predicted":{"rate":"0.00012","premium":"0.00007","interest":"0.00005","nextFundingT":"3600000000000"},"feedSeq":"42","releaseT":"1000000"}`))
 	}))
 	mux.HandleFunc("/api/v1/book/1", requireAuth(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"book":{"instrument":1,"instSeq":"7","part":0,"lastPart":true,"levels":[{"side":"buy","price":"10000","qty":"50"}]},"feedSeq":"42","releaseT":"1000000"}`))
+		_, _ = w.Write([]byte(`{"book":{"type":"bookSnapshot","feedSeq":"42","releaseT":"1000000","instrument":1,"instSeq":"7","part":0,"lastPart":true,"levels":[{"side":"bid","price":"10000","qty":"50"}]},"feedSeq":"42","releaseT":"1000000"}`))
 	}))
 	mux.HandleFunc("/api/v1/trades/1", requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("limit") != "25" {
 			t.Errorf("expected limit=25, got %q", r.URL.Query().Get("limit"))
 		}
-		_, _ = w.Write([]byte(`{"instrument":1,"trades":[{"instrument":1,"instSeq":"8","eventT":"300","tradeId":"99","price":"10001","qty":"10","takerSide":"buy"}],"feedSeq":"42","releaseT":"1000000"}`))
+		_, _ = w.Write([]byte(`{"instrument":1,"trades":[{"tradeId":"99","price":"10001","qty":"10","takerSide":"bid"}],"feedSeq":"42","releaseT":"1000000"}`))
 	}))
 	mux.HandleFunc("/api/v1/candles/1", requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("tf") != "1m" {
 			t.Errorf("expected tf=1m, got %q", r.URL.Query().Get("tf"))
 		}
-		_, _ = w.Write([]byte(`{"instrument":1,"tf":"1m","bars":[{"t":"60","o":"10000","h":"10050","l":"9990","c":"10025","v":"500"}],"older":false,"instSeq":"8","tradeId":"99","sinceT":"0","totalVolume":"500","totalPq":"5012500","gaps":[]}`))
+		_, _ = w.Write([]byte(`{"instrument":1,"tf":"1m","bars":[{"t":"60","open":"10000","high":"10050","low":"9990","close":"10025","volume":"500","pq":"5012500","trades":12}],"older":false,"instSeq":"8","tradeId":"99","sinceT":"0","totalVolume":"500","totalPq":"5012500","gaps":[]}`))
 	}))
 	mux.HandleFunc("/api/v1/index", requireAuth(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"tf":"1m","bars":[{"t":"60","o":"100.00","h":"100.50","l":"99.90","c":"100.25"}],"older":false,"gaps":[]}`))
+		_, _ = w.Write([]byte(`{"tf":"1m","bars":[{"t":"60","open":"100.00","high":"100.50","low":"99.90","close":"100.25"}],"older":false,"gaps":[]}`))
 	}))
 	mux.HandleFunc("/api/v1/triggers", requireAuth(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"triggers":[{"triggerId":"10","clOrdId":"101","instrument":1,"side":"sell","qty":"5","source":"mark","op":"atOrBelow","level":"9900","ordType":"market","price":"0","tif":"ioc","reduceOnly":true,"oco":"0"}]}`))
+		_, _ = w.Write([]byte(`{"triggers":[{"triggerId":"10","clOrdId":"101","session":9,"instrument":1,"side":"sell","qty":"5","source":"mark","op":"atOrBelow","level":"9900","ordType":"market","price":"0","tif":"","reduceOnly":true,"oco":"0"}]}`))
 	}))
 	mux.HandleFunc("/api/v1/equity", requireAuth(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"equity":[{"t":"100","equity":"10000000000","cash":"9500000000"}]}`))
+		_, _ = w.Write([]byte(`{"equity":[{"t":"100","equity":"10000000000"}]}`))
 	}))
 
 	srv := httptest.NewServer(mux)
@@ -760,5 +761,272 @@ func TestRESTAccountCollateralClosedTotals(t *testing.T) {
 	closed := acct.Collateral.Closed
 	if closed.Realised.String() != "75000" || closed.Fees.String() != "-1500" || closed.Funding.String() != "3200" {
 		t.Fatalf("unexpected Collateral.Closed: %+v", closed)
+	}
+}
+
+func decodeStrict(t *testing.T, raw string, dst any) {
+	t.Helper()
+	dec := json.NewDecoder(bytes.NewReader([]byte(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		t.Fatalf("strict decode %T failed: %v\npayload: %s", dst, err, raw)
+	}
+}
+
+func TestRESTCandlesAndIndexDecodeEveryField(t *testing.T) {
+	candlesRaw := `{
+		"instrument": 1,
+		"symbol": "XYZ-USDC",
+		"tf": "1m",
+		"bars": [
+			{
+				"t": "1735200000000000000",
+				"open": "10010",
+				"high": "10085",
+				"low": "9980",
+				"close": "10045",
+				"volume": "2450",
+				"pq": "24588250",
+				"trades": 37
+			}
+		],
+		"older": true,
+		"instSeq": "512",
+		"tradeId": "9001",
+		"sinceT": "1735199940000000000",
+		"totalVolume": "2450",
+		"totalPq": "24588250",
+		"viewSeq": "10",
+		"complete": true,
+		"dropped": "0",
+		"runId": "run-2026-12-26",
+		"runStart": "1735171200000000000",
+		"gaps": [
+			{"from": "1735190000000000000", "to": "1735190060000000000", "reason": "overflow", "releases": "4"}
+		],
+		"segment": "current",
+		"feedSeq": "8800",
+		"releaseT": "1735200059000000000"
+	}`
+
+	var candles CandlesAnswer
+	decodeStrict(t, candlesRaw, &candles)
+	if candles.Instrument == nil || *candles.Instrument != 1 || len(candles.Bars) != 1 {
+		t.Fatalf("unexpected CandlesAnswer: %+v", candles)
+	}
+	b := candles.Bars[0]
+	if b.T != 1735200000000000000 ||
+		b.Open.String() != "10010" ||
+		b.High.String() != "10085" ||
+		b.Low.String() != "9980" ||
+		b.Close.String() != "10045" ||
+		b.Volume != 2450 ||
+		b.PQ.String() != "24588250" ||
+		b.Trades != 37 {
+		t.Fatalf("unexpected candle bar: %+v", b)
+	}
+	if len(candles.Gaps) != 1 || candles.Gaps[0].Releases != 4 || candles.Gaps[0].Reason != "overflow" {
+		t.Fatalf("unexpected candle gaps: %+v", candles.Gaps)
+	}
+
+	indexRaw := `{
+		"tf": "1m",
+		"bars": [
+			{
+				"t": "1735200000000000000",
+				"open": "100.10",
+				"high": "100.85",
+				"low": "99.80",
+				"close": "100.45"
+			}
+		],
+		"older": false,
+		"gaps": []
+	}`
+
+	var idx IndexAnswer
+	decodeStrict(t, indexRaw, &idx)
+	if len(idx.Bars) != 1 {
+		t.Fatalf("unexpected IndexAnswer: %+v", idx)
+	}
+	ib := idx.Bars[0]
+	if ib.T != 1735200000000000000 ||
+		ib.Open != "100.10" ||
+		ib.High != "100.85" ||
+		ib.Low != "99.80" ||
+		ib.Close != "100.45" {
+		t.Fatalf("unexpected index bar: %+v", ib)
+	}
+}
+
+func TestRESTAllResponsesStrictContract(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		dst  func() any
+		chk  func(t *testing.T, v any)
+	}{
+		{
+			name: "AuthConfig",
+			raw:  `{"apiOrigin":"https://xynthex.quantstratum.com","fixEndpoint":"xynthex.quantstratum.com:9878","googleEnabled":true,"guestEnabled":true,"sbeMdEndpoint":"xynthex.quantstratum.com:9880","sbeOeEndpoint":"xynthex.quantstratum.com:9879"}`,
+			dst:  func() any { return &AuthConfig{} },
+		},
+		{
+			name: "StatusAnswer",
+			raw:  `{"runId":"run-9","phase":"live","sealed":false,"k":"1.0","t":"5000","startT":"1000","endT":"9000","startWall":"1735171200000000000","endWall":"1735257600000000000","previous":{"runId":"run-8","verification":"verified","outputHash":"abcd1234"},"verifyMismatch":0,"verifyUnverifiable":1,"waitingFor":"none","waitingOn":"","history":{"state":"running","written":"100","dropped":"0","skipped":"1","restartStreak":"0","accountDropped":"2","failed":null}}`,
+			dst:  func() any { return &StatusAnswer{} },
+			chk: func(t *testing.T, v any) {
+				s := v.(*StatusAnswer)
+				if s.Previous == nil || s.Previous.RunID != "run-8" || s.Previous.OutputHash != "abcd1234" {
+					t.Fatalf("unexpected StatusAnswer.Previous: %+v", s.Previous)
+				}
+			},
+		},
+		{
+			name: "RunAnswer",
+			raw:  `{"runId":"run-9","phase":"live","sealed":false,"k":"1.0","t":"5000","startT":"1000","endT":"9000","startWall":"1735171200000000000","endWall":"1735257600000000000","previous":{"runId":"run-8","verification":"unverifiable","reason":"missing"},"verifyMismatch":0,"verifyUnverifiable":1,"cashDecimals":6,"xyzQuantum":"0.001","economics":{"fees":{"linear":{"makerBps":"-1","takerBps":"4","basis":"notional"},"option":{"makerBps":"2","takerBps":"5","basis":"underlyingCapped","cap":"0.125"}},"margin":{"rule":"xynthex-scenario-pm/1","imRate":"0.10","mmRate":"0.05","optIm":"0.15","optFloor":"0.05","pm":{"imPriceMoves":["-0.15","0","0.15"],"mmPriceMoves":["-0.10","0","0.10"],"volMoves":["-0.2","0","0.2"],"shortOptionFloorIm":"0.05","shortOptionFloorMm":"0.025","linearSpreadFloorIm":"0.02","linearSpreadFloorMm":"0.01"}}},"lagNs":"500","lateCount":"0","feedSeq":"42","releaseT":"5000"}`,
+			dst:  func() any { return &RunAnswer{} },
+			chk: func(t *testing.T, v any) {
+				r := v.(*RunAnswer)
+				if r.Economics == nil || r.Economics.Margin.Pm == nil || r.Economics.Fees.Option.Cap != "0.125" {
+					t.Fatalf("unexpected RunAnswer.Economics: %+v", r.Economics)
+				}
+			},
+		},
+		{
+			name: "RunsAnswer",
+			raw:  `{"runs":[{"runId":"run-9","status":"running","startWall":"1735171200000000000","endWall":null,"startT":"1000","endT":null}],"next":"1735000000000000000"}`,
+			dst:  func() any { return &RunsAnswer{} },
+		},
+		{
+			name: "InstrumentsAnswer",
+			raw:  `{"runId":"run-9","defSeq":"5","instruments":[{"type":"instrumentDefinition","feedSeq":"1","releaseT":"10","defSeq":"5","eventT":"10","instrument":1,"symbol":"XYZ-USDC","kind":"Spot","underlying":"XYZ","quote":"USDC","settlement":"USDC","contractSize":"1","tick":"0.01","lot":"0.001","minQty":"1","maxQty":"1000000","feeSchedule":0,"expiry":"0","listingTime":"0","settlementWindow":"300000000000","strike":"0","putCall":"None","status":"Active"}],"past":[{"symbol":"XYZ-20261201-100-C","kind":"Option","underlying":"XYZ","quote":"USDC","settlement":"USDC","expiry":"1733011200000000000","strike":"100","putCall":"Call","tick":"0.01","lot":"0.01","contractSize":"1","status":"Expired","statusT":"1733011200000000000","lastInstrument":42}],"feedSeq":"42","releaseT":"1000000"}`,
+			dst:  func() any { return &InstrumentsAnswer{} },
+			chk: func(t *testing.T, v any) {
+				a := v.(*InstrumentsAnswer)
+				if len(a.Past) != 1 || a.Past[0].LastInstrument != 42 || a.Past[0].Status == nil || *a.Past[0].Status != "Expired" {
+					t.Fatalf("unexpected PastInstrument: %+v", a.Past)
+				}
+			},
+		},
+		{
+			name: "InstrumentAnswer",
+			raw:  `{"instrument":{"type":"instrumentDefinition","feedSeq":"1","releaseT":"10","defSeq":"5","eventT":"10","instrument":1,"symbol":"XYZ-USDC","kind":"Spot","underlying":"XYZ","quote":"USDC","settlement":"USDC","contractSize":"1","tick":"0.01","lot":"0.001","minQty":"1","maxQty":"1000000","feeSchedule":0,"expiry":"0","listingTime":"0","strike":"0","putCall":"None","status":"Active"},"feedSeq":"42","releaseT":"1000000"}`,
+			dst:  func() any { return &InstrumentAnswer{} },
+		},
+		{
+			name: "ReferenceAnswer",
+			raw:  `{"reference":{"type":"refSnapshot","feedSeq":"42","releaseT":"1000000","refSeq":"9","index":{"eventT":"100","value":"100.25","stale":false},"forwards":[{"expiry":"9999","eventT":"100","value":"101.00"}],"fixings":[{"expiry":"9999","k":"1","value":"100.25"}]},"settlements":[{"expiry":"8888","price":"99.50"}],"feedSeq":"42","releaseT":"1000000"}`,
+			dst:  func() any { return &ReferenceAnswer{} },
+		},
+		{
+			name: "MarksAnswer",
+			raw:  `{"marks":[{"instrument":2,"instSeq":"10","value":"100.50","openInterest":"500","status":"Active"}],"feedSeq":"42","releaseT":"1000000"}`,
+			dst:  func() any { return &MarksAnswer{} },
+			chk: func(t *testing.T, v any) {
+				m := v.(*MarksAnswer)
+				if len(m.Marks) != 1 || m.Marks[0].Status != "Active" || m.Marks[0].OpenInterest == nil || *m.Marks[0].OpenInterest != 500 {
+					t.Fatalf("unexpected MarksAnswer: %+v", m)
+				}
+			},
+		},
+		{
+			name: "FundingAnswer",
+			raw:  `{"instrument":2,"funding":{"t":"3600000000000","rate":"0.0001","premium":"0.00005","interest":"0.00005","mark":"100.50"},"predicted":{"rate":"0.00012","premium":"0.00007","interest":"0.00005","nextFundingT":"7200000000000"},"feedSeq":"42","releaseT":"1000000"}`,
+			dst:  func() any { return &FundingAnswer{} },
+			chk: func(t *testing.T, v any) {
+				f := v.(*FundingAnswer)
+				if f.Funding == nil || f.Funding.T != 3600000000000 || f.Predicted == nil || f.Predicted.NextFundingT != 7200000000000 {
+					t.Fatalf("unexpected FundingAnswer: %+v", f)
+				}
+			},
+		},
+		{
+			name: "BookAnswer",
+			raw:  `{"book":{"type":"bookSnapshot","feedSeq":"42","releaseT":"1000000","instrument":1,"instSeq":"7","part":0,"lastPart":true,"levels":[{"side":"bid","price":"10000","qty":"50"}]},"feedSeq":"42","releaseT":"1000000"}`,
+			dst:  func() any { return &BookAnswer{} },
+		},
+		{
+			name: "TradesAnswer",
+			raw:  `{"instrument":1,"trades":[{"tradeId":"99","price":"10001","qty":"10","takerSide":"bid"}],"feedSeq":"42","releaseT":"1000000"}`,
+			dst:  func() any { return &TradesAnswer{} },
+		},
+		{
+			name: "TriggersAnswer",
+			raw:  `{"triggers":[{"triggerId":"10","clOrdId":"101","session":9,"instrument":1,"side":"sell","qty":"5","source":"mark","op":"atOrBelow","level":"9900","ordType":"market","price":"0","tif":"","reduceOnly":true,"oco":"0"}]}`,
+			dst:  func() any { return &TriggersAnswer{} },
+			chk: func(t *testing.T, v any) {
+				tr := v.(*TriggersAnswer)
+				if len(tr.Triggers) != 1 || tr.Triggers[0].Session != 9 {
+					t.Fatalf("unexpected TriggersAnswer: %+v", tr)
+				}
+			},
+		},
+		{
+			name: "EquityAnswer",
+			raw:  `{"equity":[{"t":"100","equity":"10000000000"}]}`,
+			dst:  func() any { return &EquityAnswer{} },
+		},
+		{
+			name: "OrdersAnswer",
+			raw:  `{"orders":[{"orderId":"500","clOrdId":"1001","session":9,"instrument":1,"side":"buy","price":"10000","leaves":"10","cumQty":"0","status":"new"}]}`,
+			dst:  func() any { return &OrdersAnswer{} },
+		},
+		{
+			name: "OrderAnswer",
+			raw:  `{"outcome":"rejected","reason":"Unsupported","param":"tif","detail":"market child takes no tif","orderId":"500","clOrdId":"1001","triggerId":"10","status":"rejected","cumQty":"0","leaves":"0","reports":[]}`,
+			dst:  func() any { return &OrderAnswer{} },
+		},
+		{
+			name: "MassCancelAnswer",
+			raw:  `{"outcome":"accepted","reason":"","param":"","detail":"","orders":3,"triggersCancelled":1,"reports":[]}`,
+			dst:  func() any { return &MassCancelAnswer{} },
+		},
+		{
+			name: "OrderView",
+			raw:  `{"order":{"orderId":"500","clOrdId":"1001","session":9,"instrument":1,"side":"buy","price":"10000","leaves":"10","cumQty":"0","status":"new"},"reports":[]}`,
+			dst:  func() any { return &OrderView{} },
+		},
+		{
+			name: "FillsAnswer",
+			raw:  `{"runId":"run-9","fills":[{"tradeId":"7"}],"through":"20","latest":"25","oldest":"1"}`,
+			dst:  func() any { return &FillsAnswer{} },
+		},
+		{
+			name: "SessionAnswer",
+			raw:  `{"session":9,"cod":"on","closed":true}`,
+			dst:  func() any { return &SessionAnswer{} },
+		},
+		{
+			name: "AccountAnswer",
+			raw:  `{"seq":"120","t":"1700000000","positionCount":2,"collateral":{"seq":"119","t":"1699999999","cash":"5000000","xyz":"1000","equity":"5250000","collateral":"5100000","im":"300000","mm":"150000","closed":{"realised":"1000","fees":"-100","funding":"50"}},"liquidation":{"state":"ended","outcome":"recovered","seq":"100","t":"1699999000"},"settled":[{"seq":"90","t":"1699998000","instrument":4,"lots":"-10","price":"102.50","cash":"250000","atRunStart":"XYZ-20261201-100-C"}],"previousRun":{"runId":"run-8","realised":"100","fees":"-10","funding":"5"}}`,
+			dst:  func() any { return &AccountAnswer{} },
+		},
+		{
+			name: "PositionsAnswer",
+			raw:  `{"seq":"121","t":"1700000001","positions":[{"positionId":"3","instrument":3,"lots":"10","basis":"100000","realised":"5000","fees":"-200","funding":"100","entryPrice":"10.00","mark":"11.25","upnl":"12500","im":"20000","mm":"10000","greeks":{"forward":"100.50","iv":"0.65","unit":{"delta":"0.52","gamma":"0.015","vega":"0.12","theta":"-0.04"},"position":{"delta":"5.20","gamma":"0.150","vega":"1.20","theta":"-0.40"}}}],"next":"cur-2","missing":["99"],"greeks":[{"underlying":"XYZ","delta":"5.20","gamma":"0.150","vega":"1.20","theta":"-0.40"}]}`,
+			dst:  func() any { return &PositionsAnswer{} },
+			chk: func(t *testing.T, v any) {
+				p := v.(*PositionsAnswer)
+				if len(p.Greeks) != 1 || p.Greeks[0].Delta != "5.20" {
+					t.Fatalf("unexpected PositionsAnswer.Greeks: %+v", p.Greeks)
+				}
+			},
+		},
+		{
+			name: "PositionAnswer",
+			raw:  `{"seq":"122","t":"1700000002","position":{"positionId":"3","instrument":3,"lots":"10","basis":"100000","realised":"5000","fees":"-200","funding":"100"}}`,
+			dst:  func() any { return &PositionAnswer{} },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			target := tc.dst()
+			decodeStrict(t, tc.raw, target)
+			if tc.chk != nil {
+				tc.chk(t, target)
+			}
+		})
 	}
 }

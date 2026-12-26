@@ -545,3 +545,329 @@ func TestSBENewOrderV3BackwardsCompatDecode(t *testing.T) {
 		t.Fatalf("unexpected decoded v3 NewOrder: %#v", msg)
 	}
 }
+
+func dialLoopbackPair(t *testing.T) (clientConn net.Conn, serverConn net.Conn) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen loopback: %v", err)
+	}
+	defer func() {
+		_ = ln.Close()
+	}()
+	srvCh := make(chan net.Conn, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		c, aerr := ln.Accept()
+		if aerr != nil {
+			errCh <- aerr
+			return
+		}
+		srvCh <- c
+	}()
+	cc, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial loopback: %v", err)
+	}
+	select {
+	case sc := <-srvCh:
+		return cc, sc
+	case aerr := <-errCh:
+		_ = cc.Close()
+		t.Fatalf("accept loopback: %v", aerr)
+		return nil, nil
+	case <-time.After(2 * time.Second):
+		_ = cc.Close()
+		t.Fatalf("accept loopback timed out")
+		return nil, nil
+	}
+}
+
+func assertTimeoutError(t *testing.T, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected timeout error, got nil")
+	}
+	var netErr net.Error
+	if !errors.As(err, &netErr) || !netErr.Timeout() {
+		t.Fatalf("expected net.Error timeout, got %T: %v", err, err)
+	}
+}
+
+func TestMdClientReadTimeoutPreservesPartialFrame(t *testing.T) {
+	cases := []struct {
+		name  string
+		split int // byte offset into the framed message
+	}{
+		{"cut_inside_header", 2},
+		{"cut_inside_payload", MDLengthPrefixBytes + 10},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clientConn, serverConn := dialLoopbackPair(t)
+			defer func() {
+				_ = clientConn.Close()
+				_ = serverConn.Close()
+			}()
+
+			msg1 := &Trade{
+				FeedSeq:    100,
+				ReleaseT:   200,
+				Instrument: 7,
+				InstSeq:    5,
+				EventT:     199,
+				TradeID:    88,
+				Price:      types.Uint128FromUint64(10025),
+				Qty:        12,
+				TakerSide:  types.SideBuy,
+			}
+			msg2 := &Heartbeat{
+				FeedSeq:  101,
+				ReleaseT: 205,
+			}
+			p1, err := msg1.Encode()
+			if err != nil {
+				t.Fatalf("encode msg1: %v", err)
+			}
+			f1, err := EncodeMDFrame(p1)
+			if err != nil {
+				t.Fatalf("frame msg1: %v", err)
+			}
+			p2, err := msg2.Encode()
+			if err != nil {
+				t.Fatalf("encode msg2: %v", err)
+			}
+			f2, err := EncodeMDFrame(p2)
+			if err != nil {
+				t.Fatalf("frame msg2: %v", err)
+			}
+
+			releaseRest := make(chan struct{})
+			srvErr := make(chan error, 1)
+			go func() {
+				defer close(srvErr)
+				// Logon handshake
+				raw, rerr := ReadMDFrame(serverConn)
+				if rerr != nil {
+					srvErr <- rerr
+					return
+				}
+				if _, derr := DecodeMD(raw); derr != nil {
+					srvErr <- derr
+					return
+				}
+				ack, _ := (&MdLogonAck{Feed: 1, ProtocolVersion: 3, HeartbeatMs: 5000, CashDecimals: 6}).Encode()
+				ackFrame, _ := EncodeMDFrame(ack)
+				if _, werr := serverConn.Write(ackFrame); werr != nil {
+					srvErr <- werr
+					return
+				}
+				// Send first part of frame 1 and wait for client timeout.
+				if _, werr := serverConn.Write(f1[:tc.split]); werr != nil {
+					srvErr <- werr
+					return
+				}
+				<-releaseRest
+				// Send remainder of frame 1 followed immediately by frame 2.
+				if _, werr := serverConn.Write(f1[tc.split:]); werr != nil {
+					srvErr <- werr
+					return
+				}
+				if _, werr := serverConn.Write(f2); werr != nil {
+					srvErr <- werr
+					return
+				}
+			}()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			client, _, err := NewMdClientFromConn(ctx, clientConn, "md-tok")
+			if err != nil {
+				t.Fatalf("NewMdClientFromConn: %v", err)
+			}
+
+			shortCtx, shortCancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+			_, err = client.ReadMessage(shortCtx)
+			shortCancel()
+			assertTimeoutError(t, err)
+
+			close(releaseRest)
+
+			got1, err := client.ReadMessage(ctx)
+			if err != nil {
+				t.Fatalf("ReadMessage(1) after timeout: %v", err)
+			}
+			if !reflect.DeepEqual(got1, msg1) {
+				t.Fatalf("msg1 mismatch:\ngot:  %#v\nwant: %#v", got1, msg1)
+			}
+
+			got2, err := client.ReadMessage(ctx)
+			if err != nil {
+				t.Fatalf("ReadMessage(2) after timeout: %v", err)
+			}
+			if !reflect.DeepEqual(got2, msg2) {
+				t.Fatalf("msg2 mismatch:\ngot:  %#v\nwant: %#v", got2, msg2)
+			}
+
+			if err := <-srvErr; err != nil {
+				t.Fatalf("server error: %v", err)
+			}
+		})
+	}
+}
+
+func TestOeClientReadTimeoutPreservesPartialFrame(t *testing.T) {
+	cases := []struct {
+		name  string
+		split int // byte offset into the SOFH-framed message
+	}{
+		{"cut_inside_header", 3},
+		{"cut_inside_payload", SOFHLength + 12},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clientConn, serverConn := dialLoopbackPair(t)
+			defer func() {
+				_ = clientConn.Close()
+				_ = serverConn.Close()
+			}()
+
+			msg1 := &OrderAccepted{
+				OrderHeader: OrderHeader{
+					ReportHeader: ReportHeader{AcctSeq: 1, Seq: 2, Index: 0, T: 1000, Session: 11},
+					OrderID:      900,
+					ClOrdID:      5001,
+					Instrument:   1,
+					Side:         types.SideBuy,
+					Leaves:       10,
+					Status:       1,
+				},
+				ReqRef:     42,
+				ReqSession: 11,
+				Limit:      types.Uint128FromUint64(10000),
+			}
+			msg2 := &OrderRunEnded{FeedSeq: 777}
+			p1, err := msg1.Encode()
+			if err != nil {
+				t.Fatalf("encode msg1: %v", err)
+			}
+			f1, err := EncodeSOFH(p1)
+			if err != nil {
+				t.Fatalf("frame msg1: %v", err)
+			}
+			p2, err := msg2.Encode()
+			if err != nil {
+				t.Fatalf("encode msg2: %v", err)
+			}
+			f2, err := EncodeSOFH(p2)
+			if err != nil {
+				t.Fatalf("frame msg2: %v", err)
+			}
+
+			releaseRest := make(chan struct{})
+			srvErr := make(chan error, 1)
+			go func() {
+				defer close(srvErr)
+				// FIXP Negotiate
+				raw, rerr := ReadSOFH(serverConn)
+				if rerr != nil {
+					srvErr <- rerr
+					return
+				}
+				negMsg, derr := DecodeFIXP(raw)
+				if derr != nil {
+					srvErr <- derr
+					return
+				}
+				neg, ok := negMsg.(*FIXPNegotiate)
+				if !ok {
+					srvErr <- errors.New("expected FIXPNegotiate")
+					return
+				}
+				resp, _ := (&FIXPNegotiationResponse{SessionID: neg.SessionID, RequestTimestamp: neg.Timestamp, ServerFlow: FIXPFlowIdempotent}).Encode()
+				respFrame, _ := EncodeSOFH(resp)
+				if _, werr := serverConn.Write(respFrame); werr != nil {
+					srvErr <- werr
+					return
+				}
+				// FIXP Establish
+				raw, rerr = ReadSOFH(serverConn)
+				if rerr != nil {
+					srvErr <- rerr
+					return
+				}
+				estMsg, derr := DecodeFIXP(raw)
+				if derr != nil {
+					srvErr <- derr
+					return
+				}
+				est, ok := estMsg.(*FIXPEstablish)
+				if !ok {
+					srvErr <- errors.New("expected FIXPEstablish")
+					return
+				}
+				ack, _ := (&FIXPEstablishmentAck{SessionID: est.SessionID, RequestTimestamp: est.Timestamp, KeepaliveInterval: est.KeepaliveInterval, NextSeqNo: 1}).Encode()
+				ackFrame, _ := EncodeSOFH(ack)
+				if _, werr := serverConn.Write(ackFrame); werr != nil {
+					srvErr <- werr
+					return
+				}
+				// Send first part of frame 1 and wait for client timeout.
+				if _, werr := serverConn.Write(f1[:tc.split]); werr != nil {
+					srvErr <- werr
+					return
+				}
+				<-releaseRest
+				// Send remainder of frame 1 followed immediately by frame 2.
+				if _, werr := serverConn.Write(f1[tc.split:]); werr != nil {
+					srvErr <- werr
+					return
+				}
+				if _, werr := serverConn.Write(f2); werr != nil {
+					srvErr <- werr
+					return
+				}
+			}()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			client, _, err := NewOeClientFromConn(ctx, clientConn, OeDialOptions{
+				Account: 7,
+				Token:   "oe-tok",
+				Cod:     types.CodOn,
+			})
+			if err != nil {
+				t.Fatalf("NewOeClientFromConn: %v", err)
+			}
+
+			shortCtx, shortCancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+			_, err = client.ReadFrame(shortCtx)
+			shortCancel()
+			assertTimeoutError(t, err)
+
+			close(releaseRest)
+
+			fr1, err := client.ReadFrame(ctx)
+			if err != nil {
+				t.Fatalf("ReadFrame(1) after timeout: %v", err)
+			}
+			if !reflect.DeepEqual(fr1.App, msg1) {
+				t.Fatalf("msg1 mismatch:\ngot:  %#v\nwant: %#v", fr1.App, msg1)
+			}
+
+			fr2, err := client.ReadFrame(ctx)
+			if err != nil {
+				t.Fatalf("ReadFrame(2) after timeout: %v", err)
+			}
+			if !reflect.DeepEqual(fr2.App, msg2) {
+				t.Fatalf("msg2 mismatch:\ngot:  %#v\nwant: %#v", fr2.App, msg2)
+			}
+
+			if err := <-srvErr; err != nil {
+				t.Fatalf("server error: %v", err)
+			}
+		})
+	}
+}
