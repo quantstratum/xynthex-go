@@ -44,7 +44,6 @@ type MdClient struct {
 	ack         *MdLogonAck
 
 	livenessTimeout atomic.Int64 // nanoseconds; <= 0 disables liveness timeout
-	lastRead        time.Time    // guarded by readMu
 
 	closed   atomic.Bool
 	closeMu  sync.Mutex
@@ -188,7 +187,10 @@ func (c *MdClient) Unsubscribe(ctx context.Context, req Unsubscribe) error {
 func (c *MdClient) ReadMessage(ctx context.Context) (MDMessage, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
-	usedLiveness, err := applyReadDeadlineWithLiveness(c.conn, ctx, c.lastRead, time.Duration(c.livenessTimeout.Load()))
+	if c.closed.Load() {
+		return nil, fmt.Errorf("sbe-md read: %w", c.closedError())
+	}
+	usedLiveness, err := applyReadDeadlineWithLiveness(c.conn, ctx, time.Duration(c.livenessTimeout.Load()))
 	if err != nil {
 		if !isTimeoutError(err) {
 			c.markClosed(err)
@@ -208,7 +210,6 @@ func (c *MdClient) ReadMessage(ctx context.Context) (MDMessage, error) {
 		}
 		return nil, readErr
 	}
-	c.lastRead = time.Now()
 	return DecodeMD(payload)
 }
 
@@ -253,7 +254,6 @@ type OeClient struct {
 	frameReader sofhFrameReader
 
 	livenessTimeout atomic.Int64 // nanoseconds; <= 0 disables liveness timeout
-	lastRead        time.Time    // guarded by readMu
 
 	closed   atomic.Bool
 	closeMu  sync.Mutex
@@ -621,7 +621,10 @@ func (c *OeClient) Terminate(ctx context.Context, code uint8, reason string) err
 func (c *OeClient) ReadFrame(ctx context.Context) (*OEFrame, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
-	usedLiveness, err := applyReadDeadlineWithLiveness(c.conn, ctx, c.lastRead, time.Duration(c.livenessTimeout.Load()))
+	if c.closed.Load() {
+		return nil, fmt.Errorf("sbe-oe read: %w", c.closedError())
+	}
+	usedLiveness, err := applyReadDeadlineWithLiveness(c.conn, ctx, time.Duration(c.livenessTimeout.Load()))
 	if err != nil {
 		if !isTimeoutError(err) {
 			c.markClosed(err)
@@ -641,7 +644,6 @@ func (c *OeClient) ReadFrame(ctx context.Context) (*OEFrame, error) {
 		}
 		return nil, readErr
 	}
-	c.lastRead = time.Now()
 	hdr, err := DecodeHeader(payload)
 	if err != nil {
 		return nil, err
@@ -714,7 +716,7 @@ func applyWriteDeadline(conn net.Conn, ctx context.Context) error {
 	return conn.SetWriteDeadline(time.Time{})
 }
 
-func applyReadDeadlineWithLiveness(conn net.Conn, ctx context.Context, lastRead time.Time, limit time.Duration) (bool, error) {
+func applyReadDeadlineWithLiveness(conn net.Conn, ctx context.Context, limit time.Duration) (bool, error) {
 	var deadline time.Time
 	hasDeadline := false
 	usedLiveness := false
@@ -724,11 +726,7 @@ func applyReadDeadlineWithLiveness(conn net.Conn, ctx context.Context, lastRead 
 		hasDeadline = true
 	}
 	if limit > 0 {
-		base := lastRead
-		if base.IsZero() {
-			base = time.Now()
-		}
-		liveDL := base.Add(limit)
+		liveDL := time.Now().Add(limit)
 		if !hasDeadline || !deadline.Before(liveDL) {
 			deadline = liveDL
 			hasDeadline = true
