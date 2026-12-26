@@ -21,6 +21,12 @@ import (
 // connection or session has already closed.
 var ErrConnectionClosed = errors.New("sbe connection closed")
 
+// ErrHeartbeatTimeout is returned by ReadMessage/ReadFrame and subsequent send
+// methods when nothing arrives within three heartbeat or keepalive intervals.
+var ErrHeartbeatTimeout = errors.New("sbe: heartbeat timeout")
+
+const defaultSBEHeartbeatMs = 5000
+
 // MdDialOptions configures an SBE Market Data TLS connection (:9880).
 type MdDialOptions struct {
 	Endpoint  string
@@ -36,6 +42,9 @@ type MdClient struct {
 	readMu      sync.Mutex
 	frameReader mdFrameReader
 	ack         *MdLogonAck
+
+	livenessTimeout atomic.Int64 // nanoseconds; <= 0 disables liveness timeout
+	lastRead        time.Time    // guarded by readMu
 
 	closed   atomic.Bool
 	closeMu  sync.Mutex
@@ -78,6 +87,11 @@ func NewMdClientFromConn(ctx context.Context, conn net.Conn, token string) (*MdC
 	switch m := msg.(type) {
 	case *MdLogonAck:
 		c.ack = m
+		hbMs := m.HeartbeatMs
+		if hbMs == 0 {
+			hbMs = defaultSBEHeartbeatMs
+		}
+		c.livenessTimeout.Store(int64(3 * time.Duration(hbMs) * time.Millisecond))
 		return c, m, nil
 	case *MdLogonReject:
 		return nil, nil, fmt.Errorf("sbe-md logon rejected: %s (%d)", m.Reason.String(), uint16(m.Reason))
@@ -89,6 +103,13 @@ func NewMdClientFromConn(ctx context.Context, conn net.Conn, token string) (*MdC
 // LogonAck returns the MdLogonAck received at connection time.
 func (c *MdClient) LogonAck() *MdLogonAck {
 	return c.ack
+}
+
+// SetLivenessTimeout overrides the silent-cut read liveness limit (normally
+// set to 3 * MdLogonAck.HeartbeatMs, defaulting to 15s). Passing a duration
+// <= 0 disables liveness timeout detection.
+func (c *MdClient) SetLivenessTimeout(d time.Duration) {
+	c.livenessTimeout.Store(int64(d))
 }
 
 func (c *MdClient) markClosed(err error) {
@@ -167,7 +188,8 @@ func (c *MdClient) Unsubscribe(ctx context.Context, req Unsubscribe) error {
 func (c *MdClient) ReadMessage(ctx context.Context) (MDMessage, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
-	if err := applyReadDeadline(c.conn, ctx); err != nil {
+	usedLiveness, err := applyReadDeadlineWithLiveness(c.conn, ctx, c.lastRead, time.Duration(c.livenessTimeout.Load()))
+	if err != nil {
 		if !isTimeoutError(err) {
 			c.markClosed(err)
 		}
@@ -175,12 +197,18 @@ func (c *MdClient) ReadMessage(ctx context.Context) (MDMessage, error) {
 	}
 	payload, err := c.frameReader.ReadFrame(c.conn)
 	if err != nil {
+		if isTimeoutError(err) && usedLiveness && ctx.Err() == nil {
+			c.markClosed(ErrHeartbeatTimeout)
+			_ = c.conn.Close()
+			return nil, ErrHeartbeatTimeout
+		}
 		readErr := fmt.Errorf("sbe-md read: %w", err)
 		if !isTimeoutError(err) {
 			c.markClosed(readErr)
 		}
 		return nil, readErr
 	}
+	c.lastRead = time.Now()
 	return DecodeMD(payload)
 }
 
@@ -223,6 +251,9 @@ type OeClient struct {
 	writeMu     sync.Mutex
 	readMu      sync.Mutex
 	frameReader sofhFrameReader
+
+	livenessTimeout atomic.Int64 // nanoseconds; <= 0 disables liveness timeout
+	lastRead        time.Time    // guarded by readMu
 
 	closed   atomic.Bool
 	closeMu  sync.Mutex
@@ -332,6 +363,14 @@ func NewOeClientFromConn(ctx context.Context, conn net.Conn, opts OeDialOptions)
 	}
 	switch m := frame.FIXP.(type) {
 	case *FIXPEstablishmentAck:
+		kaMs := m.KeepaliveInterval
+		if kaMs == 0 {
+			kaMs = keepalive
+		}
+		if kaMs == 0 {
+			kaMs = defaultSBEHeartbeatMs
+		}
+		c.livenessTimeout.Store(int64(3 * time.Duration(kaMs) * time.Millisecond))
 		return c, m, nil
 	case *FIXPEstablishmentReject:
 		return nil, nil, formatFIXPReject("Establish", FIXPEstablishmentRejectCodeName(m.Code), m.Code, m.Reason)
@@ -348,6 +387,13 @@ func (c *OeClient) SessionID() [16]byte {
 // SessionInfo returns the cached SessionInfo (110) if observed via ReadFrame.
 func (c *OeClient) SessionInfo() *SessionInfo {
 	return c.sessionInfo
+}
+
+// SetLivenessTimeout overrides the silent-cut read liveness limit (normally
+// set to 3 * FIXPEstablishmentAck.KeepaliveInterval, defaulting to 15s).
+// Passing a duration <= 0 disables liveness timeout detection.
+func (c *OeClient) SetLivenessTimeout(d time.Duration) {
+	c.livenessTimeout.Store(int64(d))
 }
 
 func (c *OeClient) markClosed(err error) {
@@ -575,7 +621,8 @@ func (c *OeClient) Terminate(ctx context.Context, code uint8, reason string) err
 func (c *OeClient) ReadFrame(ctx context.Context) (*OEFrame, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
-	if err := applyReadDeadline(c.conn, ctx); err != nil {
+	usedLiveness, err := applyReadDeadlineWithLiveness(c.conn, ctx, c.lastRead, time.Duration(c.livenessTimeout.Load()))
+	if err != nil {
 		if !isTimeoutError(err) {
 			c.markClosed(err)
 		}
@@ -583,12 +630,18 @@ func (c *OeClient) ReadFrame(ctx context.Context) (*OEFrame, error) {
 	}
 	payload, err := c.frameReader.ReadFrame(c.conn)
 	if err != nil {
+		if isTimeoutError(err) && usedLiveness && ctx.Err() == nil {
+			c.markClosed(ErrHeartbeatTimeout)
+			_ = c.conn.Close()
+			return nil, ErrHeartbeatTimeout
+		}
 		readErr := fmt.Errorf("sbe-oe read: %w", err)
 		if !isTimeoutError(err) {
 			c.markClosed(readErr)
 		}
 		return nil, readErr
 	}
+	c.lastRead = time.Now()
 	hdr, err := DecodeHeader(payload)
 	if err != nil {
 		return nil, err
@@ -661,11 +714,31 @@ func applyWriteDeadline(conn net.Conn, ctx context.Context) error {
 	return conn.SetWriteDeadline(time.Time{})
 }
 
-func applyReadDeadline(conn net.Conn, ctx context.Context) error {
+func applyReadDeadlineWithLiveness(conn net.Conn, ctx context.Context, lastRead time.Time, limit time.Duration) (bool, error) {
+	var deadline time.Time
+	hasDeadline := false
+	usedLiveness := false
+
 	if dl, ok := ctx.Deadline(); ok {
-		return conn.SetReadDeadline(dl)
+		deadline = dl
+		hasDeadline = true
 	}
-	return conn.SetReadDeadline(time.Time{})
+	if limit > 0 {
+		base := lastRead
+		if base.IsZero() {
+			base = time.Now()
+		}
+		liveDL := base.Add(limit)
+		if !hasDeadline || !deadline.Before(liveDL) {
+			deadline = liveDL
+			hasDeadline = true
+			usedLiveness = true
+		}
+	}
+	if hasDeadline {
+		return usedLiveness, conn.SetReadDeadline(deadline)
+	}
+	return false, conn.SetReadDeadline(time.Time{})
 }
 
 func formatFIXPReject(step, codeName string, code uint8, reason string) error {

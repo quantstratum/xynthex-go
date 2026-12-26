@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/quantstratum/xynthex-go/types"
@@ -20,10 +21,19 @@ import (
 // closed with ErrSlowConsumer.
 const DefaultReadQueueCapacity = 4096
 
+// DefaultHeartbeatInterval is the fallback heartbeat interval used to compute
+// the 3x liveness timeout when WelcomeMsg.HeartbeatMs is zero.
+const DefaultHeartbeatInterval = 5 * time.Second
+
 // ErrSlowConsumer is returned by ReadMessage and subsequent send methods when
 // the unread message queue fills up and the client closes the connection to
 // keep memory bounded.
 var ErrSlowConsumer = errors.New("ws: slow consumer: unread message queue full")
+
+// ErrHeartbeatTimeout is returned by ReadMessage and subsequent send methods
+// when no frame or Ping/Pong response arrives within three heartbeat intervals
+// (3 * welcome.HeartbeatMs, defaulting to 15s).
+var ErrHeartbeatTimeout = errors.New("ws: heartbeat timeout")
 
 type readItem struct {
 	msg ServerMessage
@@ -60,6 +70,9 @@ type Client struct {
 	readCancel context.CancelFunc
 	doneCh     chan struct{}
 	readLimit  int
+
+	heartbeatInterval time.Duration
+	lastActivity      atomic.Int64
 
 	queueMu     sync.Mutex
 	queue       []readItem
@@ -127,10 +140,30 @@ func (c *Client) startReader() {
 	if c.readLimit <= 0 {
 		c.readLimit = DefaultReadQueueCapacity
 	}
+	interval := DefaultHeartbeatInterval
+	if c.welcome != nil && c.welcome.HeartbeatMs > 0 {
+		interval = time.Duration(c.welcome.HeartbeatMs) * time.Millisecond
+	}
+	c.heartbeatInterval = interval
+	c.lastActivity.Store(time.Now().UnixNano())
 	c.readCtx, c.readCancel = context.WithCancel(context.Background())
 	c.queueSignal = make(chan struct{}, 1)
 	c.doneCh = make(chan struct{})
-	go c.readLoop()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		c.readLoop()
+	}()
+	go func() {
+		defer wg.Done()
+		c.livenessLoop()
+	}()
+	go func() {
+		wg.Wait()
+		close(c.doneCh)
+	}()
 }
 
 func (c *Client) signalQueue() {
@@ -140,8 +173,75 @@ func (c *Client) signalQueue() {
 	}
 }
 
+func (c *Client) livenessLoop() {
+	interval := c.heartbeatInterval
+	if interval <= 0 {
+		interval = DefaultHeartbeatInterval
+	}
+	limit := 3 * interval
+
+	for {
+		last := time.Unix(0, c.lastActivity.Load())
+		wait := interval - time.Since(last)
+		if wait < time.Millisecond {
+			wait = time.Millisecond
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-c.readCtx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+
+		if c.closed.Load() || c.readCtx.Err() != nil {
+			return
+		}
+		elapsed := time.Since(time.Unix(0, c.lastActivity.Load()))
+		if elapsed < interval {
+			continue
+		}
+		remaining := limit - elapsed
+		if remaining <= 0 {
+			c.failHeartbeatTimeout()
+			return
+		}
+
+		// Probe the peer with a WebSocket Ping for the remaining window up to
+		// 3 * heartbeatInterval. A quiet-but-healthy peer answers with Pong
+		// (processed by readLoop) while a silent network cut times out.
+		pingCtx, pingCancel := context.WithTimeout(c.readCtx, remaining)
+		err := c.conn.Ping(pingCtx)
+		pingCancel()
+
+		if err == nil {
+			c.lastActivity.Store(time.Now().UnixNano())
+			continue
+		}
+		if c.closed.Load() || c.readCtx.Err() != nil {
+			return
+		}
+		if time.Since(time.Unix(0, c.lastActivity.Load())) < limit && errors.Is(err, context.DeadlineExceeded) {
+			continue
+		}
+		c.failHeartbeatTimeout()
+		return
+	}
+}
+
+func (c *Client) failHeartbeatTimeout() {
+	c.queueMu.Lock()
+	c.markClosed(ErrHeartbeatTimeout)
+	c.queueClosed = true
+	c.signalQueue()
+	c.queueMu.Unlock()
+	if c.readCancel != nil {
+		c.readCancel()
+	}
+	_ = c.conn.CloseNow()
+}
+
 func (c *Client) readLoop() {
-	defer close(c.doneCh)
 	for {
 		msgType, data, err := c.conn.Read(c.readCtx)
 		if err != nil {
@@ -151,8 +251,12 @@ func (c *Client) readLoop() {
 			c.queueClosed = true
 			c.signalQueue()
 			c.queueMu.Unlock()
+			if c.readCancel != nil {
+				c.readCancel()
+			}
 			return
 		}
+		c.lastActivity.Store(time.Now().UnixNano())
 		var item readItem
 		if msgType != websocket.MessageText {
 			item.err = fmt.Errorf("unexpected ws message type %v", msgType)
@@ -169,6 +273,9 @@ func (c *Client) readLoop() {
 			c.queueClosed = true
 			c.signalQueue()
 			c.queueMu.Unlock()
+			if c.readCancel != nil {
+				c.readCancel()
+			}
 			_ = c.conn.Close(websocket.StatusPolicyViolation, "slow consumer")
 			return
 		}

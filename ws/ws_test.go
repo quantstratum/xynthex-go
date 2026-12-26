@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -1219,6 +1220,183 @@ func TestWSReadQueueSlowConsumerAndContinuousRead(t *testing.T) {
 			t.Fatalf("expected *OrderAcceptedMsg(99), got %#v", msg)
 		}
 
+		if err := <-srvErrCh; err != nil {
+			t.Fatalf("server error: %v", err)
+		}
+	})
+}
+
+func TestWSSilentCutDetection(t *testing.T) {
+	t.Run("silent_server_returns_heartbeat_timeout_and_fails_send", func(t *testing.T) {
+		releaseServer := make(chan struct{})
+		defer close(releaseServer)
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() {
+				_ = conn.CloseNow()
+			}()
+			ctx := r.Context()
+			if _, _, err := conn.Read(ctx); err != nil {
+				return
+			}
+			welcome := `{"type":"welcome","protocol":1,"feed":1,"heartbeatMs":50,"account":7,"runId":"run-1","cashDecimals":6,"xyzQuantum":"0.0001"}`
+			if err := conn.Write(ctx, websocket.MessageText, []byte(welcome)); err != nil {
+				return
+			}
+			// Keep the connection open while stopping all reads and writes
+			// (simulates a silent network cut where no frames or pongs arrive).
+			<-releaseServer
+		}))
+		defer srv.Close()
+
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		client, _, err := Dial(ctx, DialOptions{
+			URL:        wsURL,
+			Token:      "tok123",
+			HTTPClient: srv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("Dial failed: %v", err)
+		}
+		defer func() {
+			_ = client.Close()
+		}()
+
+		start := time.Now()
+		_, err = client.ReadMessage(ctx)
+		elapsed := time.Since(start)
+		if !errors.Is(err, ErrHeartbeatTimeout) {
+			t.Fatalf("expected ErrHeartbeatTimeout from ReadMessage, got %v", err)
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("ReadMessage took too long to detect silent cut: %v", elapsed)
+		}
+
+		sendErr := client.NewOrder(ctx, NewOrderReq{
+			ReqID:      1,
+			ClOrdID:    6001,
+			Instrument: 1,
+			Side:       types.SideBuy.WSString(),
+			Qty:        10,
+			OrdType:    types.OrdTypeLimit.WSString(),
+			Price:      types.Uint128FromUint64(10000),
+			Tif:        types.TifGTC.WSString(),
+		})
+		if !errors.Is(sendErr, ErrHeartbeatTimeout) {
+			t.Fatalf("expected ErrHeartbeatTimeout on send after silent cut, got %v", sendErr)
+		}
+	})
+
+	t.Run("quiet_healthy_server_with_pings_stays_open", func(t *testing.T) {
+		srvErrCh := make(chan error, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				srvErrCh <- err
+				return
+			}
+			defer func() {
+				_ = conn.CloseNow()
+			}()
+			ctx := r.Context()
+			if _, _, err := conn.Read(ctx); err != nil {
+				srvErrCh <- err
+				return
+			}
+			welcome := `{"type":"welcome","protocol":1,"feed":1,"heartbeatMs":50,"account":7,"runId":"run-1","cashDecimals":6,"xyzQuantum":"0.0001"}`
+			if err := conn.Write(ctx, websocket.MessageText, []byte(welcome)); err != nil {
+				srvErrCh <- err
+				return
+			}
+
+			// Read continuously so client Ping probes receive Pong responses,
+			// and also send periodic server Pings (no text frames) for >4 intervals.
+			orderCh := make(chan []byte, 1)
+			readErrCh := make(chan error, 1)
+			go func() {
+				_, data, rerr := conn.Read(ctx)
+				if rerr != nil {
+					readErrCh <- rerr
+					return
+				}
+				orderCh <- data
+			}()
+
+			ticker := time.NewTicker(50 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case data := <-orderCh:
+					var ord NewOrderReq
+					if err := json.Unmarshal(data, &ord); err != nil || ord.Type != "newOrder" {
+						srvErrCh <- fmt.Errorf("unexpected order frame: %s", string(data))
+						return
+					}
+					err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"orderAccepted","acctSeq":"1","seq":"1","index":0,"t":"10","session":9,"replayed":false,"orderId":"77","clOrdId":"6002","instrument":1,"side":"buy","cumQty":"0","cumCash":"0","leaves":"10","status":"new","reqRef":"1","reqSession":9,"limit":"10000"}`))
+					srvErrCh <- err
+					return
+				case rerr := <-readErrCh:
+					srvErrCh <- rerr
+					return
+				case <-ticker.C:
+					pingCtx, pingCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+					perr := conn.Ping(pingCtx)
+					pingCancel()
+					if perr != nil {
+						srvErrCh <- perr
+						return
+					}
+				}
+			}
+		}))
+		defer srv.Close()
+
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		client, _, err := Dial(ctx, DialOptions{
+			URL:        wsURL,
+			Token:      "tok123",
+			HTTPClient: srv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("Dial failed: %v", err)
+		}
+		defer func() {
+			_ = client.Close()
+		}()
+
+		// Stay quiet for >4 heartbeat intervals (5 * 50ms = 250ms > 150ms).
+		time.Sleep(260 * time.Millisecond)
+
+		if err := client.NewOrder(ctx, NewOrderReq{
+			ReqID:      1,
+			ClOrdID:    6002,
+			Instrument: 1,
+			Side:       types.SideBuy.WSString(),
+			Qty:        10,
+			OrdType:    types.OrdTypeLimit.WSString(),
+			Price:      types.Uint128FromUint64(10000),
+			Tif:        types.TifGTC.WSString(),
+		}); err != nil {
+			t.Fatalf("NewOrder on quiet healthy session failed: %v", err)
+		}
+
+		msg, err := client.ReadMessage(ctx)
+		if err != nil {
+			t.Fatalf("ReadMessage on quiet healthy session failed: %v", err)
+		}
+		if acc, ok := msg.(*OrderAcceptedMsg); !ok || acc.OrderID != 77 {
+			t.Fatalf("expected *OrderAcceptedMsg(77), got %#v", msg)
+		}
 		if err := <-srvErrCh; err != nil {
 			t.Fatalf("server error: %v", err)
 		}

@@ -1437,3 +1437,335 @@ func TestOeClientFirstSendAfterCloseReturnsError(t *testing.T) {
 		}
 	})
 }
+
+func TestMdClientSilentCutDetection(t *testing.T) {
+	t.Run("silent_server_returns_heartbeat_timeout_and_fails_send", func(t *testing.T) {
+		clientConn, serverConn := dialLoopbackPair(t)
+		defer func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		}()
+
+		doneCh := make(chan struct{})
+		defer close(doneCh)
+		srvErr := make(chan error, 1)
+		go func() {
+			defer close(srvErr)
+			if _, err := ReadMDFrame(serverConn); err != nil {
+				srvErr <- err
+				return
+			}
+			ack, _ := (&MdLogonAck{Feed: 1, ProtocolVersion: 1, HeartbeatMs: 50, CashDecimals: 6}).Encode()
+			f, _ := EncodeMDFrame(ack)
+			if _, err := serverConn.Write(f); err != nil {
+				srvErr <- err
+				return
+			}
+			// Keep TCP open without sending anything.
+			<-doneCh
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		client, _, err := NewMdClientFromConn(ctx, clientConn, "md-tok")
+		if err != nil {
+			t.Fatalf("NewMdClientFromConn: %v", err)
+		}
+
+		start := time.Now()
+		_, err = client.ReadMessage(ctx)
+		elapsed := time.Since(start)
+		if !errors.Is(err, ErrHeartbeatTimeout) {
+			t.Fatalf("expected ErrHeartbeatTimeout from ReadMessage, got %v", err)
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("ReadMessage took too long to detect silent cut: %v", elapsed)
+		}
+
+		err = client.Subscribe(ctx, Subscribe{RequestID: 1, Scope: types.SubScopeAll})
+		if !errors.Is(err, ErrHeartbeatTimeout) || !errors.Is(err, ErrConnectionClosed) {
+			t.Fatalf("expected ErrHeartbeatTimeout and ErrConnectionClosed on Subscribe, got %v", err)
+		}
+	})
+
+	t.Run("quiet_healthy_server_sending_heartbeats_stays_open", func(t *testing.T) {
+		clientConn, serverConn := dialLoopbackPair(t)
+		defer func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		}()
+
+		srvErr := make(chan error, 1)
+		go func() {
+			defer close(srvErr)
+			if _, err := ReadMDFrame(serverConn); err != nil {
+				srvErr <- err
+				return
+			}
+			ack, _ := (&MdLogonAck{Feed: 1, ProtocolVersion: 1, HeartbeatMs: 50, CashDecimals: 6}).Encode()
+			f, _ := EncodeMDFrame(ack)
+			if _, err := serverConn.Write(f); err != nil {
+				srvErr <- err
+				return
+			}
+
+			// Send 5 heartbeats spaced 50ms apart (total 250ms > 150ms liveness limit).
+			for i := uint64(1); i <= 5; i++ {
+				time.Sleep(50 * time.Millisecond)
+				hb, _ := (&Heartbeat{FeedSeq: i, ReleaseT: i}).Encode()
+				f, _ := EncodeMDFrame(hb)
+				if _, err := serverConn.Write(f); err != nil {
+					srvErr <- err
+					return
+				}
+			}
+
+			raw, err := ReadMDFrame(serverConn)
+			if err != nil {
+				srvErr <- err
+				return
+			}
+			if _, err := DecodeMD(raw); err != nil {
+				srvErr <- err
+				return
+			}
+			subAck, _ := (&SubscribeAck{RequestID: 9}).Encode()
+			f, _ = EncodeMDFrame(subAck)
+			_, err = serverConn.Write(f)
+			srvErr <- err
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		client, _, err := NewMdClientFromConn(ctx, clientConn, "md-tok")
+		if err != nil {
+			t.Fatalf("NewMdClientFromConn: %v", err)
+		}
+
+		for i := 0; i < 5; i++ {
+			msg, err := client.ReadMessage(ctx)
+			if err != nil {
+				t.Fatalf("ReadMessage heartbeat %d failed: %v", i+1, err)
+			}
+			if _, ok := msg.(*Heartbeat); !ok {
+				t.Fatalf("expected *Heartbeat, got %T", msg)
+			}
+		}
+
+		if err := client.Subscribe(ctx, Subscribe{RequestID: 9, Scope: types.SubScopeAll}); err != nil {
+			t.Fatalf("Subscribe after heartbeats failed: %v", err)
+		}
+		msg, err := client.ReadMessage(ctx)
+		if err != nil {
+			t.Fatalf("ReadMessage SubscribeAck: %v", err)
+		}
+		if _, ok := msg.(*SubscribeAck); !ok {
+			t.Fatalf("expected *SubscribeAck, got %T", msg)
+		}
+		if err := <-srvErr; err != nil {
+			t.Fatalf("server error: %v", err)
+		}
+	})
+}
+
+func TestOeClientSilentCutDetection(t *testing.T) {
+	handshake := func(serverConn net.Conn) error {
+		raw, err := ReadSOFH(serverConn)
+		if err != nil {
+			return err
+		}
+		negMsg, err := DecodeFIXP(raw)
+		if err != nil {
+			return err
+		}
+		neg, ok := negMsg.(*FIXPNegotiate)
+		if !ok {
+			return errors.New("expected FIXPNegotiate")
+		}
+		resp, _ := (&FIXPNegotiationResponse{
+			SessionID:        neg.SessionID,
+			RequestTimestamp: neg.Timestamp,
+			ServerFlow:       FIXPFlowIdempotent,
+		}).Encode()
+		f, _ := EncodeSOFH(resp)
+		if _, err := serverConn.Write(f); err != nil {
+			return err
+		}
+
+		raw, err = ReadSOFH(serverConn)
+		if err != nil {
+			return err
+		}
+		estMsg, err := DecodeFIXP(raw)
+		if err != nil {
+			return err
+		}
+		est, ok := estMsg.(*FIXPEstablish)
+		if !ok {
+			return errors.New("expected FIXPEstablish")
+		}
+		ack, _ := (&FIXPEstablishmentAck{
+			SessionID:         est.SessionID,
+			RequestTimestamp:  est.Timestamp,
+			KeepaliveInterval: est.KeepaliveInterval,
+			NextSeqNo:         1,
+		}).Encode()
+		f, _ = EncodeSOFH(ack)
+		_, err = serverConn.Write(f)
+		return err
+	}
+
+	t.Run("silent_server_returns_heartbeat_timeout_and_fails_send", func(t *testing.T) {
+		clientConn, serverConn := dialLoopbackPair(t)
+		defer func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		}()
+
+		doneCh := make(chan struct{})
+		defer close(doneCh)
+		srvErr := make(chan error, 1)
+		go func() {
+			defer close(srvErr)
+			if err := handshake(serverConn); err != nil {
+				srvErr <- err
+				return
+			}
+			// Keep TCP open without sending anything.
+			<-doneCh
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		client, _, err := NewOeClientFromConn(ctx, clientConn, OeDialOptions{
+			Account:           7,
+			Token:             "oe-tok",
+			Cod:               types.CodOn,
+			KeepaliveInterval: 50,
+		})
+		if err != nil {
+			t.Fatalf("NewOeClientFromConn: %v", err)
+		}
+
+		start := time.Now()
+		_, err = client.ReadFrame(ctx)
+		elapsed := time.Since(start)
+		if !errors.Is(err, ErrHeartbeatTimeout) {
+			t.Fatalf("expected ErrHeartbeatTimeout from ReadFrame, got %v", err)
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("ReadFrame took too long to detect silent cut: %v", elapsed)
+		}
+
+		err = client.NewOrder(ctx, NewOrder{
+			ClOrdID:    6001,
+			Instrument: 1,
+			Side:       types.SideBuy,
+			Qty:        10,
+			OrdType:    types.OrdTypeLimit,
+			Price:      types.Uint128FromUint64(10000),
+			Tif:        types.TifGTC,
+		})
+		if !errors.Is(err, ErrHeartbeatTimeout) || !errors.Is(err, ErrConnectionClosed) {
+			t.Fatalf("expected ErrHeartbeatTimeout and ErrConnectionClosed on NewOrder, got %v", err)
+		}
+	})
+
+	t.Run("quiet_healthy_server_sending_sequences_stays_open", func(t *testing.T) {
+		clientConn, serverConn := dialLoopbackPair(t)
+		defer func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		}()
+
+		srvErr := make(chan error, 1)
+		go func() {
+			defer close(srvErr)
+			if err := handshake(serverConn); err != nil {
+				srvErr <- err
+				return
+			}
+
+			// Send 5 FIXP Sequence heartbeats spaced 50ms apart (250ms > 150ms limit).
+			for i := 0; i < 5; i++ {
+				time.Sleep(50 * time.Millisecond)
+				seq, _ := (&FIXPSequence{NextSeqNo: 1}).Encode()
+				f, _ := EncodeSOFH(seq)
+				if _, err := serverConn.Write(f); err != nil {
+					srvErr <- err
+					return
+				}
+			}
+
+			raw, err := ReadSOFH(serverConn)
+			if err != nil {
+				srvErr <- err
+				return
+			}
+			ordMsg, err := DecodeOE(raw)
+			if err != nil {
+				srvErr <- err
+				return
+			}
+			if _, ok := ordMsg.(*NewOrder); !ok {
+				srvErr <- errors.New("expected NewOrder")
+				return
+			}
+			acc, _ := (&OrderAccepted{
+				OrderHeader: OrderHeader{OrderID: 902, ClOrdID: 6002, Instrument: 1, Side: types.SideBuy, Leaves: 10},
+				Limit:       types.Uint128FromUint64(10000),
+			}).Encode()
+			f, _ := EncodeSOFH(acc)
+			_, err = serverConn.Write(f)
+			srvErr <- err
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		client, _, err := NewOeClientFromConn(ctx, clientConn, OeDialOptions{
+			Account:           7,
+			Token:             "oe-tok",
+			Cod:               types.CodOn,
+			KeepaliveInterval: 50,
+		})
+		if err != nil {
+			t.Fatalf("NewOeClientFromConn: %v", err)
+		}
+
+		for i := 0; i < 5; i++ {
+			fr, err := client.ReadFrame(ctx)
+			if err != nil {
+				t.Fatalf("ReadFrame sequence %d failed: %v", i+1, err)
+			}
+			if _, ok := fr.FIXP.(*FIXPSequence); !ok {
+				t.Fatalf("expected *FIXPSequence, got %#v", fr)
+			}
+		}
+
+		if err := client.NewOrder(ctx, NewOrder{
+			ClOrdID:    6002,
+			Instrument: 1,
+			Side:       types.SideBuy,
+			Qty:        10,
+			OrdType:    types.OrdTypeLimit,
+			Price:      types.Uint128FromUint64(10000),
+			Tif:        types.TifGTC,
+		}); err != nil {
+			t.Fatalf("NewOrder after heartbeats failed: %v", err)
+		}
+		fr, err := client.ReadFrame(ctx)
+		if err != nil {
+			t.Fatalf("ReadFrame OrderAccepted: %v", err)
+		}
+		if _, ok := fr.App.(*OrderAccepted); !ok {
+			t.Fatalf("expected *OrderAccepted, got %#v", fr)
+		}
+		if err := <-srvErr; err != nil {
+			t.Fatalf("server error: %v", err)
+		}
+	})
+}

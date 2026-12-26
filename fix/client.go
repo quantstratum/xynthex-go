@@ -21,6 +21,10 @@ import (
 // connection or session has already closed.
 var ErrConnectionClosed = errors.New("fix connection closed")
 
+// ErrHeartbeatTimeout is returned by ReadMessage and subsequent send methods
+// when no FIX message arrives within three negotiated HeartBtInt intervals.
+var ErrHeartbeatTimeout = errors.New("fix: heartbeat timeout")
+
 // DialOptions configures a FIX 4.4 TLS connection.
 type DialOptions struct {
 	Endpoint     string
@@ -42,6 +46,10 @@ type Client struct {
 	writeMu sync.Mutex
 	readMu  sync.Mutex
 	nextSeq uint64
+
+	livenessTimeout  atomic.Int64 // nanoseconds; <= 0 disables liveness timeout
+	livenessOverride atomic.Bool
+	lastRead         time.Time // guarded by readMu
 
 	closed   atomic.Bool
 	closeMu  sync.Mutex
@@ -103,11 +111,39 @@ func (c *Client) applyWriteDeadline(ctx context.Context) error {
 	return c.conn.SetWriteDeadline(time.Time{})
 }
 
-func (c *Client) applyReadDeadline(ctx context.Context) error {
+// SetLivenessTimeout overrides the silent-cut read liveness limit (normally
+// set automatically to 3 * negotiated HeartBtInt on Logon). Passing a duration
+// <= 0 disables liveness timeout detection.
+func (c *Client) SetLivenessTimeout(d time.Duration) {
+	c.livenessOverride.Store(true)
+	c.livenessTimeout.Store(int64(d))
+}
+
+func (c *Client) applyReadDeadline(ctx context.Context) (bool, error) {
+	var deadline time.Time
+	hasDeadline := false
+	usedLiveness := false
+
 	if dl, ok := ctx.Deadline(); ok {
-		return c.conn.SetReadDeadline(dl)
+		deadline = dl
+		hasDeadline = true
 	}
-	return c.conn.SetReadDeadline(time.Time{})
+	if limit := time.Duration(c.livenessTimeout.Load()); limit > 0 {
+		base := c.lastRead
+		if base.IsZero() {
+			base = time.Now()
+		}
+		liveDL := base.Add(limit)
+		if !hasDeadline || !deadline.Before(liveDL) {
+			deadline = liveDL
+			hasDeadline = true
+			usedLiveness = true
+		}
+	}
+	if hasDeadline {
+		return usedLiveness, c.conn.SetReadDeadline(deadline)
+	}
+	return false, c.conn.SetReadDeadline(time.Time{})
 }
 
 func isTimeoutError(err error) bool {
@@ -172,7 +208,8 @@ func (c *Client) ReadMessage(ctx context.Context) (Message, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
 
-	if err := c.applyReadDeadline(ctx); err != nil {
+	usedLiveness, err := c.applyReadDeadline(ctx)
+	if err != nil {
 		if !isTimeoutError(err) {
 			c.markClosed(err)
 		}
@@ -180,12 +217,18 @@ func (c *Client) ReadMessage(ctx context.Context) (Message, error) {
 	}
 	frame, err := ReadFrame(c.reader)
 	if err != nil {
+		if isTimeoutError(err) && usedLiveness && ctx.Err() == nil {
+			c.markClosed(ErrHeartbeatTimeout)
+			_ = c.conn.Close()
+			return nil, ErrHeartbeatTimeout
+		}
 		readErr := fmt.Errorf("read fix frame: %w", err)
 		if !isTimeoutError(err) {
 			c.markClosed(readErr)
 		}
 		return nil, readErr
 	}
+	c.lastRead = time.Now()
 	raw, err := Decode(frame)
 	if err != nil {
 		return nil, err
@@ -237,6 +280,13 @@ func (c *Client) Logon(ctx context.Context, req LogonRequest) (*LogonMessage, er
 	}
 	switch m := msg.(type) {
 	case *LogonMessage:
+		if !c.livenessOverride.Load() {
+			negotiated := m.HeartBtInt
+			if negotiated == 0 {
+				negotiated = hb
+			}
+			c.livenessTimeout.Store(int64(3 * time.Duration(negotiated) * time.Second))
+		}
 		return m, nil
 	case *LogoutMessage:
 		return nil, fmt.Errorf("fix logon rejected: %s", m.Text)
