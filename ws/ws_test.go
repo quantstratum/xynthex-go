@@ -3,6 +3,7 @@
 package ws
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -19,15 +20,15 @@ func TestDecodeServerMessages(t *testing.T) {
 		raw      string
 		wantType string
 	}{
-		{`{"type":"welcome","protocol":1,"feed":1,"heartbeatMs":5000,"cashDecimals":6,"xyzQuantum":"0.001"}`, "welcome"},
+		{`{"type":"welcome","protocol":1,"feed":1,"heartbeatMs":5000,"account":7,"runId":"run-1","cashDecimals":6,"xyzQuantum":"0.001"}`, "welcome"},
 		{`{"type":"runStatus","k":"1.0","lagNs":"50","lateCount":"0","sealed":false}`, "runStatus"},
-		{`{"type":"subscribed","id":1,"scope":"all"}`, "subscribed"},
-		{`{"type":"bookSnapshot","feedSeq":"10","releaseT":"100","instrument":1,"instSeq":"2","part":0,"lastPart":true,"levels":[{"side":"buy","price":"10000","qty":"25"}]}`, "bookSnapshot"},
-		{`{"type":"trade","feedSeq":"11","releaseT":"101","instrument":1,"instSeq":"3","eventT":"100","tradeId":"7","price":"10005","qty":"3","takerSide":"buy"}`, "trade"},
+		{`{"type":"subscribed","id":1}`, "subscribed"},
+		{`{"type":"bookSnapshot","feedSeq":"10","releaseT":"100","instrument":1,"instSeq":"2","part":0,"lastPart":true,"levels":[{"side":"bid","price":"10000","qty":"25"}]}`, "bookSnapshot"},
+		{`{"type":"trade","feedSeq":"11","releaseT":"101","instrument":1,"instSeq":"3","eventT":"100","tradeId":"7","price":"10005","qty":"3","takerSide":"bid"}`, "trade"},
 		{`{"type":"sessionInfo","session":42,"account":7,"cod":"on","cashDecimals":6,"xyzQuantum":"0.001"}`, "sessionInfo"},
-		{`{"type":"orderAccepted","acctSeq":"1","seq":"2","index":0,"t":"500","session":42,"replayed":false,"orderId":"99","clOrdId":"1001","instrument":1,"side":"buy","cumQty":"0","cumCash":"0","leaves":"10","status":"open","limit":"10000"}`, "orderAccepted"},
+		{`{"type":"orderAccepted","acctSeq":"1","seq":"2","index":0,"t":"500","session":42,"replayed":false,"orderId":"99","clOrdId":"1001","instrument":1,"side":"buy","cumQty":"0","cumCash":"0","leaves":"10","status":"new","reqRef":"1","reqSession":42,"limit":"10000"}`, "orderAccepted"},
 		{`{"type":"fill","acctSeq":"2","seq":"3","index":0,"t":"501","session":42,"replayed":false,"orderId":"99","clOrdId":"1001","instrument":1,"side":"buy","cumQty":"10","cumCash":"1000000","leaves":"0","status":"filled","tradeId":"7","liquidity":"taker","price":"10000","qty":"10","fee":"500"}`, "fill"},
-		{`{"type":"triggerAccepted","acctSeq":"3","seq":"4","index":0,"t":"502","session":42,"replayed":false,"triggerId":"5","clOrdId":"2001","instrument":1,"side":"sell","qty":"5","source":"mark","op":"atOrBelow","level":"9900","ordType":"market","price":"0","tif":"ioc","reduceOnly":true,"oco":"0"}`, "triggerAccepted"},
+		{`{"type":"triggerAccepted","acctSeq":"3","seq":"4","index":0,"t":"502","session":42,"replayed":false,"reqRef":"2","reqSession":42,"triggerId":"5","clOrdId":"2001","instrument":1,"side":"sell","qty":"5","source":"mark","op":"atOrBelow","level":"9900","ordType":"market","price":"0","tif":"","reduceOnly":true,"oco":"0"}`, "triggerAccepted"},
 		{`{"type":"orderDone","acctSeq":"4","seq":"5","index":0,"t":"503","session":42,"replayed":false,"orderId":"99","clOrdId":"1001","instrument":1,"side":"buy","cumQty":"0","cumCash":"0","leaves":"0","status":"cancelled","terminal":"cancelled","cancelReason":"reduceOnly"}`, "orderDone"},
 		{`{"type":"massCancelReport","acctSeq":"5","seq":"6","index":0,"t":"504","session":42,"replayed":false,"reqRef":"10","reqSession":42,"instrument":1,"side":"buy","triggers":true,"orders":3,"triggersCancelled":1}`, "massCancelReport"},
 		{`{"type":"massCancelRejected","acctSeq":"6","seq":"7","index":0,"t":"505","session":42,"replayed":false,"reqRef":"11","reqSession":42,"instrument":null,"side":null,"triggers":false,"reason":"NotActive"}`, "massCancelRejected"},
@@ -66,7 +67,7 @@ func TestWSLoopbackHandshakeAndOrders(t *testing.T) {
 			_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"error","reason":"NotAuthorized"}`))
 			return
 		}
-		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"welcome","protocol":1,"feed":1,"heartbeatMs":5000,"cashDecimals":6,"xyzQuantum":"0.001"}`))
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"welcome","protocol":1,"feed":1,"heartbeatMs":5000,"account":7,"runId":"run-1","cashDecimals":6,"xyzQuantum":"0.001"}`))
 
 		// 2. Expect subscribe
 		_, data, err = conn.Read(ctx)
@@ -77,7 +78,7 @@ func TestWSLoopbackHandshakeAndOrders(t *testing.T) {
 		if err := json.Unmarshal(data, &sub); err != nil || sub.Type != "subscribe" || sub.Scope != "all" {
 			return
 		}
-		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"subscribed","id":1,"scope":"all"}`))
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"subscribed","id":1}`))
 
 		// 3. Expect openSession
 		_, data, err = conn.Read(ctx)
@@ -88,7 +89,7 @@ func TestWSLoopbackHandshakeAndOrders(t *testing.T) {
 		if err := json.Unmarshal(data, &open); err != nil || open.Type != "openSession" || open.Cod != "on" {
 			return
 		}
-		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"sessionInfo","id":2,"session":9,"account":7,"cod":"on","cashDecimals":6,"xyzQuantum":"0.001"}`))
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"sessionInfo","session":9,"account":7,"cod":"on","cashDecimals":6,"xyzQuantum":"0.001"}`))
 
 		// 4. Expect newOrder
 		_, data, err = conn.Read(ctx)
@@ -99,7 +100,7 @@ func TestWSLoopbackHandshakeAndOrders(t *testing.T) {
 		if err := json.Unmarshal(data, &ord); err != nil || ord.Type != "newOrder" || ord.ClOrdID != 1001 || !ord.PostOnly || !ord.ReduceOnly {
 			return
 		}
-		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"orderAccepted","acctSeq":"1","seq":"1","index":0,"t":"10","session":9,"replayed":false,"orderId":"55","clOrdId":"1001","instrument":1,"side":"buy","cumQty":"0","cumCash":"0","leaves":"10","status":"open","limit":"10000"}`))
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"orderAccepted","acctSeq":"1","seq":"1","index":0,"t":"10","session":9,"replayed":false,"orderId":"55","clOrdId":"1001","instrument":1,"side":"buy","cumQty":"0","cumCash":"0","leaves":"10","status":"new","reqRef":"1","reqSession":9,"limit":"10000"}`))
 
 		// 5. Expect massCancel
 		_, data, err = conn.Read(ctx)
@@ -174,8 +175,8 @@ func TestWSLoopbackHandshakeAndOrders(t *testing.T) {
 		t.Fatalf("ReadMessage orderAccepted: %v", err)
 	}
 	acc, ok := msg.(*OrderAcceptedMsg)
-	if !ok || acc.OrderID != 55 || acc.Limit.Lo != 10000 {
-		t.Fatalf("expected *OrderAcceptedMsg(55), got %#v", msg)
+	if !ok || acc.OrderID != 55 || acc.ReqRef != 1 || acc.Limit.Lo != 10000 {
+		t.Fatalf("expected *OrderAcceptedMsg(55, reqRef=1), got %#v", msg)
 	}
 
 	inst := uint32(1)
@@ -219,7 +220,7 @@ func TestWSNewOrderOmitsDefaultFlags(t *testing.T) {
 }
 
 func TestWSCollateralPositionsDecode(t *testing.T) {
-	colRaw := `{"type":"collateral","account":7,"cash":"5000000","positions":[{"positionId":"pos-1","instrument":3,"lots":"-5","basis":"50000","realised":"1000","fees":"-50","funding":"0","entryPrice":"100.00","mark":"99.50","upnl":"250"}]}`
+	colRaw := `{"type":"collateral","seq":"10","t":"100","cash":"5000000","xyz":"0","equity":"5000250","collateral":"5000250","im":"10000","mm":"5000","positions":[{"positionId":"3","instrument":3,"lots":"-5","basis":"50000","realised":"1000","fees":"-50","funding":"0","entryPrice":"100.00","mark":"99.50","upnl":"250"}]}`
 	msg, err := DecodeServerMessage([]byte(colRaw))
 	if err != nil {
 		t.Fatalf("DecodeServerMessage(collateral): %v", err)
@@ -228,12 +229,12 @@ func TestWSCollateralPositionsDecode(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *CollateralMsg, got %T", msg)
 	}
-	if len(col.Positions) != 1 || col.Positions[0].PositionID != "pos-1" || col.Positions[0].Lots != -5 ||
+	if len(col.Positions) != 1 || col.Positions[0].PositionID != "3" || col.Positions[0].Lots != -5 ||
 		col.Positions[0].Mark == nil || *col.Positions[0].Mark != "99.50" || col.Positions[0].IM != nil {
 		t.Fatalf("unexpected CollateralMsg.Positions: %+v", col.Positions)
 	}
 
-	snapRaw := `{"type":"accountSnapshot","account":7,"collateral":{"cash":"5000000","positions":[{"positionId":"pos-2","instrument":1,"lots":"10","basis":"100000","realised":"0","fees":"0","funding":"0"}]}}`
+	snapRaw := `{"type":"accountSnapshot","id":1,"seq":"11","t":"101","orders":[],"positions":[{"instrument":1,"lots":"10"}],"collateral":{"seq":"11","t":"101","cash":"5000000","xyz":"0","equity":"5000000","collateral":"5000000","im":"0","mm":"0","positions":[{"positionId":"1","instrument":1,"lots":"10","basis":"100000","realised":"0","fees":"0","funding":"0"}]},"liquidation":null}`
 	snapMsg, err := DecodeServerMessage([]byte(snapRaw))
 	if err != nil {
 		t.Fatalf("DecodeServerMessage(accountSnapshot): %v", err)
@@ -242,11 +243,11 @@ func TestWSCollateralPositionsDecode(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *AccountSnapshotMsg, got %T", snapMsg)
 	}
-	if snap.Collateral == nil || len(snap.Collateral.Positions) != 1 || snap.Collateral.Positions[0].PositionID != "pos-2" {
+	if snap.Collateral == nil || len(snap.Collateral.Positions) != 1 || snap.Collateral.Positions[0].PositionID != "1" {
 		t.Fatalf("unexpected AccountSnapshotMsg.Collateral: %+v", snap.Collateral)
 	}
 
-	closedColRaw := `{"type":"collateral","account":7,"cash":"5050000","closed":{"realised":"75000","fees":"-1500","funding":"3200"}}`
+	closedColRaw := `{"type":"collateral","seq":"12","t":"102","cash":"5050000","xyz":"0","equity":"5050000","collateral":"5050000","im":"0","mm":"0","closed":{"realised":"75000","fees":"-1500","funding":"3200"}}`
 	closedColMsg, err := DecodeServerMessage([]byte(closedColRaw))
 	if err != nil {
 		t.Fatalf("DecodeServerMessage(collateral closed): %v", err)
@@ -259,7 +260,7 @@ func TestWSCollateralPositionsDecode(t *testing.T) {
 		t.Fatalf("unexpected CollateralMsg.Closed: %#v", closedColMsg)
 	}
 
-	closedSnapRaw := `{"type":"accountSnapshot","account":7,"collateral":{"cash":"5050000","closed":{"realised":"-4200","fees":"-300","funding":"100"}}}`
+	closedSnapRaw := `{"type":"accountSnapshot","id":2,"seq":"13","t":"103","orders":[],"positions":[],"collateral":{"seq":"13","t":"103","cash":"5050000","xyz":"0","equity":"5050000","collateral":"5050000","im":"0","mm":"0","closed":{"realised":"-4200","fees":"-300","funding":"100"}},"liquidation":null}`
 	closedSnapMsg, err := DecodeServerMessage([]byte(closedSnapRaw))
 	if err != nil {
 		t.Fatalf("DecodeServerMessage(accountSnapshot closed): %v", err)
@@ -325,7 +326,7 @@ func TestWSOpenSessionTakeoverAndSessionClosed(t *testing.T) {
 		if _, _, err := conn.Read(ctx); err != nil {
 			return
 		}
-		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"welcome","protocol":1,"feed":1,"heartbeatMs":5000,"cashDecimals":6,"xyzQuantum":"0.001"}`))
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"welcome","protocol":1,"feed":1,"heartbeatMs":5000,"account":7,"runId":"run-1","cashDecimals":6,"xyzQuantum":"0.001"}`))
 
 		_, data, err := conn.Read(ctx)
 		if err != nil {
@@ -336,7 +337,7 @@ func TestWSOpenSessionTakeoverAndSessionClosed(t *testing.T) {
 			_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"error","reason":"Unsupported"}`))
 			return
 		}
-		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"sessionInfo","id":3,"session":10,"account":7,"cod":"off","cashDecimals":6,"xyzQuantum":"0.001"}`))
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"sessionInfo","session":10,"account":7,"cod":"off","cashDecimals":6,"xyzQuantum":"0.001"}`))
 	}))
 	defer srv.Close()
 
@@ -364,5 +365,448 @@ func TestWSOpenSessionTakeoverAndSessionClosed(t *testing.T) {
 	si, ok := reply.(*SessionInfoMsg)
 	if !ok || si.Session != 10 {
 		t.Fatalf("expected *SessionInfoMsg(10), got %#v", reply)
+	}
+}
+
+func decodeServerMessageStrict(t *testing.T, raw string) ServerMessage {
+	t.Helper()
+	msg, err := DecodeServerMessage([]byte(raw))
+	if err != nil {
+		t.Fatalf("DecodeServerMessage failed: %v\npayload: %s", err, raw)
+	}
+	if _, isUnknown := msg.(*UnknownMsg); isUnknown {
+		t.Fatalf("unexpected UnknownMsg for payload: %s", raw)
+	}
+	// Allocate a fresh zero value of the concrete type and decode strictly.
+	var strictTarget ServerMessage
+	switch msg.(type) {
+	case *WelcomeMsg:
+		strictTarget = &WelcomeMsg{}
+	case *ErrorMsg:
+		strictTarget = &ErrorMsg{}
+	case *SubscribedMsg:
+		strictTarget = &SubscribedMsg{}
+	case *DefinitionsEndMsg:
+		strictTarget = &DefinitionsEndMsg{}
+	case *InstrumentDefinitionMsg:
+		strictTarget = &InstrumentDefinitionMsg{}
+	case *InstrumentStatusMsg:
+		strictTarget = &InstrumentStatusMsg{}
+	case *BookSnapshotMsg:
+		strictTarget = &BookSnapshotMsg{}
+	case *BookDeltaMsg:
+		strictTarget = &BookDeltaMsg{}
+	case *TradeMsg:
+		strictTarget = &TradeMsg{}
+	case *MarkMsg:
+		strictTarget = &MarkMsg{}
+	case *FundingRateMsg:
+		strictTarget = &FundingRateMsg{}
+	case *IndexValueMsg:
+		strictTarget = &IndexValueMsg{}
+	case *OptionForwardMsg:
+		strictTarget = &OptionForwardMsg{}
+	case *FixingMsg:
+		strictTarget = &FixingMsg{}
+	case *SettlementMsg:
+		strictTarget = &SettlementMsg{}
+	case *RefSnapshotMsg:
+		strictTarget = &RefSnapshotMsg{}
+	case *ReleaseEndMsg:
+		strictTarget = &ReleaseEndMsg{}
+	case *HeartbeatMsg:
+		strictTarget = &HeartbeatMsg{}
+	case *RunStatusMsg:
+		strictTarget = &RunStatusMsg{}
+	case *RunEndedMsg:
+		strictTarget = &RunEndedMsg{}
+	case *SessionInfoMsg:
+		strictTarget = &SessionInfoMsg{}
+	case *OrderAcceptedMsg:
+		strictTarget = &OrderAcceptedMsg{}
+	case *OrderRejectedMsg:
+		strictTarget = &OrderRejectedMsg{}
+	case *FillMsg:
+		strictTarget = &FillMsg{}
+	case *OrderDoneMsg:
+		strictTarget = &OrderDoneMsg{}
+	case *OrderReplacedMsg:
+		strictTarget = &OrderReplacedMsg{}
+	case *ReplaceRejectedMsg:
+		strictTarget = &ReplaceRejectedMsg{}
+	case *CancelRejectedMsg:
+		strictTarget = &CancelRejectedMsg{}
+	case *MassCancelReportMsg:
+		strictTarget = &MassCancelReportMsg{}
+	case *MassCancelRejectedMsg:
+		strictTarget = &MassCancelRejectedMsg{}
+	case *EdgeRejectMsg:
+		strictTarget = &EdgeRejectMsg{}
+	case *ReplayGapMsg:
+		strictTarget = &ReplayGapMsg{}
+	case *ReplayCompleteMsg:
+		strictTarget = &ReplayCompleteMsg{}
+	case *SessionClosedMsg:
+		strictTarget = &SessionClosedMsg{}
+	case *TriggerAcceptedMsg:
+		strictTarget = &TriggerAcceptedMsg{}
+	case *TriggerRejectedMsg:
+		strictTarget = &TriggerRejectedMsg{}
+	case *TriggerFiredMsg:
+		strictTarget = &TriggerFiredMsg{}
+	case *TriggerCancelledMsg:
+		strictTarget = &TriggerCancelledMsg{}
+	case *TriggerDeferredMsg:
+		strictTarget = &TriggerDeferredMsg{}
+	case *AdlCloseMsg:
+		strictTarget = &AdlCloseMsg{}
+	case *LiquidationStatusMsg:
+		strictTarget = &LiquidationStatusMsg{}
+	case *AccountSnapshotMsg:
+		strictTarget = &AccountSnapshotMsg{}
+	case *OpenOrderMsg:
+		strictTarget = &OpenOrderMsg{}
+	case *OpenTriggerMsg:
+		strictTarget = &OpenTriggerMsg{}
+	case *PositionMsg:
+		strictTarget = &PositionMsg{}
+	case *SettledMsg:
+		strictTarget = &SettledMsg{}
+	case *CollateralMsg:
+		strictTarget = &CollateralMsg{}
+	default:
+		t.Fatalf("unhandled ServerMessage type %T", msg)
+	}
+	dec := json.NewDecoder(bytes.NewReader([]byte(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(strictTarget); err != nil {
+		t.Fatalf("strict decode %T failed: %v\npayload: %s", strictTarget, err, raw)
+	}
+	return strictTarget
+}
+
+func TestWSAllServerMessagesStrictContract(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		chk  func(t *testing.T, msg ServerMessage)
+	}{
+		{
+			name: "welcome",
+			raw:  `{"type":"welcome","protocol":1,"feed":1,"heartbeatMs":5000,"account":7,"runId":"run-2026","cashDecimals":6,"xyzQuantum":"0.001","startT":"1000","endT":"9000","economics":{"fees":{"linear":{"makerBps":"-1","takerBps":"4","basis":"notional"},"option":{"makerBps":"2","takerBps":"5","basis":"underlyingCapped","cap":"0.125"}},"margin":{"rule":"xynthex-m2/1","imRate":"0.10","mmRate":"0.05","optIm":"0.15","optFloor":"0.05"}}}`,
+			chk: func(t *testing.T, msg ServerMessage) {
+				m := msg.(*WelcomeMsg)
+				if m.Account == nil || *m.Account != 7 || m.RunID != "run-2026" || m.StartT == nil || *m.StartT != 1000 || m.EndT == nil || *m.EndT != 9000 || m.Economics == nil || m.Economics.Margin.Rule != "xynthex-m2/1" {
+					t.Fatalf("unexpected WelcomeMsg: %+v", m)
+				}
+			},
+		},
+		{
+			name: "error",
+			raw:  `{"type":"error","reason":"UnknownInstrument","id":1,"instrument":99}`,
+		},
+		{
+			name: "subscribed",
+			raw:  `{"type":"subscribed","id":1}`,
+		},
+		{
+			name: "definitionsEnd",
+			raw:  `{"type":"definitionsEnd","id":1,"defSeq":"5"}`,
+		},
+		{
+			name: "instrumentDefinition",
+			raw:  `{"type":"instrumentDefinition","feedSeq":"1","releaseT":"10","defSeq":"5","eventT":"10","instrument":1,"symbol":"XYZ-USDC","kind":"Spot","underlying":"XYZ","quote":"USDC","settlement":"USDC","contractSize":"1","tick":"0.01","lot":"0.001","minQty":"1","maxQty":"1000000","feeSchedule":0,"expiry":"0","listingTime":"0","settlementWindow":"300","strike":"0","putCall":"None","status":"Active"}`,
+		},
+		{
+			name: "instrumentStatus",
+			raw:  `{"type":"instrumentStatus","feedSeq":"2","releaseT":"11","defSeq":"6","eventT":"11","instrument":1,"status":"Halted"}`,
+		},
+		{
+			name: "bookSnapshot",
+			raw:  `{"type":"bookSnapshot","feedSeq":"3","releaseT":"12","instrument":1,"instSeq":"1","part":0,"lastPart":true,"levels":[{"side":"bid","price":"10000","qty":"20"}]}`,
+		},
+		{
+			name: "bookDelta",
+			raw:  `{"type":"bookDelta","feedSeq":"4","releaseT":"13","instrument":1,"instSeq":"2","levels":[{"side":"ask","price":"10005","qty":"15"}]}`,
+		},
+		{
+			name: "trade",
+			raw:  `{"type":"trade","feedSeq":"5","releaseT":"14","instrument":1,"instSeq":"3","eventT":"14","tradeId":"77","price":"10000","qty":"5","takerSide":"bid"}`,
+		},
+		{
+			name: "mark",
+			raw:  `{"type":"mark","feedSeq":"6","releaseT":"15","instrument":2,"instSeq":"4","eventT":"15","value":"100.25","openInterest":"420","predictedFunding":{"rate":"0.0001","premium":"0.00005","interest":"0.00005","nextFundingT":"3600000000000"}}`,
+			chk: func(t *testing.T, msg ServerMessage) {
+				m := msg.(*MarkMsg)
+				if m.PredictedFunding == nil || m.PredictedFunding.Rate != "0.0001" || m.PredictedFunding.NextFundingT != 3600000000000 {
+					t.Fatalf("unexpected MarkMsg: %+v", m)
+				}
+			},
+		},
+		{
+			name: "fundingRate",
+			raw:  `{"type":"fundingRate","feedSeq":"7","releaseT":"16","instrument":2,"instSeq":"5","eventT":"16","rate":"0.0001","premium":"0.00005","interest":"0.00005","mark":"100.25"}`,
+		},
+		{
+			name: "indexValue",
+			raw:  `{"type":"indexValue","feedSeq":"8","releaseT":"17","refSeq":"1","eventT":"17","value":"100.20","stale":false}`,
+		},
+		{
+			name: "optionForward",
+			raw:  `{"type":"optionForward","feedSeq":"9","releaseT":"18","refSeq":"2","eventT":"18","expiry":"9999","value":"101.00"}`,
+		},
+		{
+			name: "fixing",
+			raw:  `{"type":"fixing","feedSeq":"10","releaseT":"19","refSeq":"3","eventT":"19","expiry":"9999","k":"1","value":"100.50"}`,
+		},
+		{
+			name: "settlement",
+			raw:  `{"type":"settlement","feedSeq":"11","releaseT":"20","refSeq":"4","eventT":"20","expiry":"9999","price":"100.50"}`,
+		},
+		{
+			name: "refSnapshot",
+			raw:  `{"type":"refSnapshot","feedSeq":"12","releaseT":"21","refSeq":"5","index":{"eventT":"20","value":"100.20","stale":false},"forwards":[{"expiry":"9999","eventT":"20","value":"101.00"}],"fixings":[{"expiry":"9999","k":"1","value":"100.50"}]}`,
+		},
+		{
+			name: "releaseEnd",
+			raw:  `{"type":"releaseEnd","feedSeq":"12","releaseT":"21"}`,
+		},
+		{
+			name: "heartbeat",
+			raw:  `{"type":"heartbeat","feedSeq":"12","releaseT":"22"}`,
+		},
+		{
+			name: "runStatus",
+			raw:  `{"type":"runStatus","k":"1.0","lagNs":"50","lateCount":"0","sealed":false,"phase":"live","t":"5000","startT":"1000","endT":"9000","startWall":"1735171200000000000","endWall":"1735257600000000000","previous":{"runId":"run-prev","verification":"verified","outputHash":"deadbeef"},"verifyMismatch":0,"verifyUnverifiable":2}`,
+			chk: func(t *testing.T, msg ServerMessage) {
+				m := msg.(*RunStatusMsg)
+				if m.Phase != "live" || m.T == nil || *m.T != 5000 || m.StartT == nil || *m.StartT != 1000 || m.EndT == nil || *m.EndT != 9000 ||
+					m.StartWall == nil || *m.StartWall != 1735171200000000000 || m.EndWall == nil || *m.EndWall != 1735257600000000000 ||
+					m.Previous == nil || m.Previous.RunID != "run-prev" ||
+					m.VerifyMismatch == nil || *m.VerifyMismatch != 0 ||
+					m.VerifyUnverifiable == nil || *m.VerifyUnverifiable != 2 {
+					t.Fatalf("unexpected RunStatusMsg: %+v", m)
+				}
+			},
+		},
+		{
+			name: "runEnded",
+			raw:  `{"type":"runEnded","feedSeq":"99"}`,
+		},
+		{
+			name: "sessionInfo",
+			raw:  `{"type":"sessionInfo","session":42,"account":7,"cod":"on","cashDecimals":6,"xyzQuantum":"0.001"}`,
+		},
+		{
+			name: "orderAccepted",
+			raw:  `{"type":"orderAccepted","acctSeq":"1","seq":"2","index":0,"t":"500","session":42,"replayed":false,"orderId":"99","clOrdId":"1001","instrument":1,"side":"buy","cumQty":"0","cumCash":"0","leaves":"10","status":"new","reqRef":"701","reqSession":42,"limit":"10000"}`,
+			chk: func(t *testing.T, msg ServerMessage) {
+				m := msg.(*OrderAcceptedMsg)
+				if m.ReqRef != 701 || m.ReqSession != 42 {
+					t.Fatalf("unexpected OrderAcceptedMsg reqRef: %+v", m)
+				}
+			},
+		},
+		{
+			name: "orderRejected",
+			raw:  `{"type":"orderRejected","acctSeq":"2","seq":"3","index":0,"t":"501","session":42,"replayed":false,"orderId":"0","clOrdId":"1002","instrument":1,"side":"buy","cumQty":"0","cumCash":"0","leaves":"0","status":"rejected","reqRef":"702","reqSession":42,"reason":"InsufficientCollateral","subCode":3,"text":"margin short"}`,
+			chk: func(t *testing.T, msg ServerMessage) {
+				m := msg.(*OrderRejectedMsg)
+				if m.ReqRef != 702 || m.SubCode != 3 || m.Text != "margin short" {
+					t.Fatalf("unexpected OrderRejectedMsg: %+v", m)
+				}
+			},
+		},
+		{
+			name: "fill",
+			raw:  `{"type":"fill","acctSeq":"3","seq":"4","index":0,"t":"502","session":42,"replayed":false,"orderId":"99","clOrdId":"1001","instrument":1,"side":"buy","cumQty":"10","cumCash":"1000000","leaves":"0","status":"filled","tradeId":"7","liquidity":"taker","price":"10000","qty":"10","fee":"500"}`,
+		},
+		{
+			name: "orderDone",
+			raw:  `{"type":"orderDone","acctSeq":"4","seq":"5","index":0,"t":"503","session":42,"replayed":false,"orderId":"99","clOrdId":"1001","instrument":1,"side":"buy","cumQty":"10","cumCash":"1000000","leaves":"0","status":"filled","terminal":"filled","cancelReason":null}`,
+		},
+		{
+			name: "orderReplaced",
+			raw:  `{"type":"orderReplaced","acctSeq":"5","seq":"6","index":0,"t":"504","session":42,"replayed":false,"orderId":"99","clOrdId":"1001","instrument":1,"side":"buy","cumQty":"0","cumCash":"0","leaves":"15","status":"replaced","reqRef":"703","reqSession":42,"price":"10050","qty":"15"}`,
+			chk: func(t *testing.T, msg ServerMessage) {
+				m := msg.(*OrderReplacedMsg)
+				if m.ReqRef != 703 {
+					t.Fatalf("unexpected OrderReplacedMsg reqRef: %+v", m)
+				}
+			},
+		},
+		{
+			name: "replaceRejected",
+			raw:  `{"type":"replaceRejected","acctSeq":"6","seq":"7","index":0,"t":"505","session":42,"replayed":false,"orderId":"99","clOrdId":"1001","instrument":1,"side":"buy","cumQty":"0","cumCash":"0","leaves":"15","status":"new","reqRef":"704","reqSession":42,"reason":"PriceBand","subCode":1}`,
+			chk: func(t *testing.T, msg ServerMessage) {
+				m := msg.(*ReplaceRejectedMsg)
+				if m.ReqRef != 704 || m.SubCode != 1 {
+					t.Fatalf("unexpected ReplaceRejectedMsg: %+v", m)
+				}
+			},
+		},
+		{
+			name: "cancelRejected",
+			raw:  `{"type":"cancelRejected","acctSeq":"7","seq":"8","index":0,"t":"506","session":42,"replayed":false,"orderId":"99","clOrdId":"1001","instrument":1,"side":"buy","cumQty":"0","cumCash":"0","leaves":"0","status":"filled","reqRef":"705","reqSession":42,"reason":"UnknownOrder"}`,
+			chk: func(t *testing.T, msg ServerMessage) {
+				m := msg.(*CancelRejectedMsg)
+				if m.ReqRef != 705 {
+					t.Fatalf("unexpected CancelRejectedMsg: %+v", m)
+				}
+			},
+		},
+		{
+			name: "massCancelReport",
+			raw:  `{"type":"massCancelReport","acctSeq":"8","seq":"9","index":0,"t":"507","session":42,"replayed":false,"reqRef":"706","reqSession":42,"instrument":1,"side":"buy","triggers":true,"orders":2,"triggersCancelled":1}`,
+		},
+		{
+			name: "massCancelRejected",
+			raw:  `{"type":"massCancelRejected","acctSeq":"9","seq":"10","index":0,"t":"508","session":42,"replayed":false,"reqRef":"707","reqSession":42,"instrument":null,"side":null,"triggers":false,"reason":"NotActive"}`,
+		},
+		{
+			name: "edgeReject",
+			raw:  `{"type":"edgeReject","refTemplate":"newOrder","reqRef":"708","clOrdId":"1009","orderId":"0","reason":"InvalidPrice","text":"price must be positive"}`,
+			chk: func(t *testing.T, msg ServerMessage) {
+				m := msg.(*EdgeRejectMsg)
+				if m.RefTemplate != "newOrder" || m.ReqRef != 708 || m.ClOrdID != 1009 || m.Text != "price must be positive" {
+					t.Fatalf("unexpected EdgeRejectMsg: %+v", m)
+				}
+			},
+		},
+		{
+			name: "replayGap",
+			raw:  `{"type":"replayGap","oldest":"50"}`,
+		},
+		{
+			name: "replayComplete",
+			raw:  `{"type":"replayComplete","through":"60","latest":"65"}`,
+		},
+		{
+			name: "sessionClosed",
+			raw:  `{"type":"sessionClosed","acctSeq":"10","seq":"11","index":0,"t":"509","session":42,"replayed":false,"closeReason":"logout","cancelled":1}`,
+		},
+		{
+			name: "triggerAccepted",
+			raw:  `{"type":"triggerAccepted","acctSeq":"11","seq":"12","index":0,"t":"510","replayed":false,"reqRef":"709","reqSession":42,"triggerId":"5","clOrdId":"2001","session":42,"instrument":1,"side":"sell","qty":"5","source":"mark","op":"atOrBelow","level":"9900","ordType":"limit","price":"9850","tif":"gtc","reduceOnly":true,"oco":"0"}`,
+			chk: func(t *testing.T, msg ServerMessage) {
+				m := msg.(*TriggerAcceptedMsg)
+				if m.ReqRef != 709 || m.Session != 42 {
+					t.Fatalf("unexpected TriggerAcceptedMsg: %+v", m)
+				}
+			},
+		},
+		{
+			name: "triggerRejected",
+			raw:  `{"type":"triggerRejected","acctSeq":"12","seq":"13","index":0,"t":"511","session":42,"replayed":false,"reqRef":"710","reqSession":42,"clOrdId":"2002","reason":"invalid"}`,
+			chk: func(t *testing.T, msg ServerMessage) {
+				m := msg.(*TriggerRejectedMsg)
+				if m.ReqRef != 710 {
+					t.Fatalf("unexpected TriggerRejectedMsg: %+v", m)
+				}
+			},
+		},
+		{
+			name: "triggerFired",
+			raw:  `{"type":"triggerFired","acctSeq":"13","seq":"14","index":0,"t":"512","session":42,"replayed":false,"triggerId":"5","clOrdId":"2001","qty":"5"}`,
+		},
+		{
+			name: "triggerCancelled",
+			raw:  `{"type":"triggerCancelled","acctSeq":"14","seq":"15","index":0,"t":"513","session":42,"replayed":false,"reqRef":"711","reqSession":42,"triggerId":"5","reason":"requested"}`,
+			chk: func(t *testing.T, msg ServerMessage) {
+				m := msg.(*TriggerCancelledMsg)
+				if m.ReqRef != 711 {
+					t.Fatalf("unexpected TriggerCancelledMsg: %+v", m)
+				}
+			},
+		},
+		{
+			name: "triggerDeferred",
+			raw:  `{"type":"triggerDeferred","acctSeq":"15","seq":"16","index":0,"t":"514","session":42,"replayed":false,"triggerId":"5"}`,
+		},
+		{
+			name: "adlClose",
+			raw:  `{"type":"adlClose","acctSeq":"16","seq":"17","index":0,"t":"515","session":0,"replayed":false,"instrument":2,"side":"sell","lots":"5","position":"-5","cash":"12500","atMark":true}`,
+		},
+		{
+			name: "liquidationStatus",
+			raw:  `{"type":"liquidationStatus","acctSeq":"17","seq":"18","index":0,"t":"516","session":0,"replayed":false,"state":"ended","outcome":"recovered"}`,
+		},
+		{
+			name: "accountSnapshot",
+			raw:  `{"type":"accountSnapshot","id":3,"seq":"18","t":"516","orders":[{"orderId":"99","clOrdId":"1001","session":42,"instrument":1,"side":"buy","price":"10000","leaves":"10","cumQty":"0","status":"new"}],"triggers":[{"triggerId":"5","clOrdId":"2001","session":42,"instrument":1,"side":"sell","qty":"5","source":"mark","op":"atOrBelow","level":"9900","ordType":"market","price":"0","tif":"","reduceOnly":true,"oco":"0"}],"positions":[{"instrument":2,"lots":"-5"}],"collateral":{"seq":"18","t":"516","cash":"5000000","xyz":"1000","equity":"5100000","collateral":"5050000","im":"200000","mm":"100000","margins":[{"instrument":2,"im":"200000","mm":"100000"}],"positions":[{"positionId":"2","instrument":2,"lots":"-5","basis":"-50000","realised":"0","fees":"-50","funding":"25"}],"closed":{"realised":"100","fees":"-10","funding":"5"}},"liquidation":{"state":"ended","outcome":"recovered","seq":"17","t":"515"},"equityHistory":[{"t":"500","equity":"5000000"}],"settled":[{"seq":"1","t":"10","instrument":4,"lots":"10","price":"101.00","cash":"50000"}]}`,
+			chk: func(t *testing.T, msg ServerMessage) {
+				m := msg.(*AccountSnapshotMsg)
+				if m.ID != 3 || m.Seq != 18 || m.T != 516 || len(m.Orders) != 1 || len(m.Triggers) != 1 ||
+					len(m.Positions) != 1 || m.Positions[0].Lots != -5 || len(m.EquityHistory) != 1 ||
+					m.Collateral == nil || m.Collateral.Equity.String() != "5100000" || len(m.Collateral.Margins) != 1 ||
+					m.Liquidation == nil || len(m.Settled) != 1 {
+					t.Fatalf("unexpected AccountSnapshotMsg: %+v", m)
+				}
+			},
+		},
+		{
+			name: "openOrder",
+			raw:  `{"type":"openOrder","seq":"19","t":"517","orderId":"99","clOrdId":"1001","session":42,"instrument":1,"side":"buy","price":"10000","leaves":"5","cumQty":"5","status":"partiallyFilled"}`,
+			chk: func(t *testing.T, msg ServerMessage) {
+				m := msg.(*OpenOrderMsg)
+				if m.Seq != 19 || m.T != 517 || m.Session != 42 || m.CumQty != 5 || m.Status != "partiallyFilled" {
+					t.Fatalf("unexpected OpenOrderMsg: %+v", m)
+				}
+			},
+		},
+		{
+			name: "openTrigger",
+			raw:  `{"type":"openTrigger","seq":"20","t":"518","status":"open","triggerId":"5","clOrdId":"2001","session":42,"instrument":1,"side":"sell","qty":"5","source":"mark","op":"atOrBelow","level":"9900","ordType":"market","price":"0","tif":"","reduceOnly":true,"oco":"0"}`,
+			chk: func(t *testing.T, msg ServerMessage) {
+				m := msg.(*OpenTriggerMsg)
+				if m.Seq != 20 || m.T != 518 || m.Status != "open" || m.Session != 42 {
+					t.Fatalf("unexpected OpenTriggerMsg: %+v", m)
+				}
+			},
+		},
+		{
+			name: "position",
+			raw:  `{"type":"position","seq":"21","t":"519","instrument":2,"lots":"-12"}`,
+			chk: func(t *testing.T, msg ServerMessage) {
+				m := msg.(*PositionMsg)
+				if m.Seq != 21 || m.T != 519 || m.Instrument != 2 || m.Lots != -12 {
+					t.Fatalf("unexpected PositionMsg: %+v", m)
+				}
+			},
+		},
+		{
+			name: "settled",
+			raw:  `{"type":"settled","seq":"22","t":"520","instrument":4,"lots":"-10","price":"102.50","cash":"250000","atRunStart":"XYZ-20261201-100-C"}`,
+			chk: func(t *testing.T, msg ServerMessage) {
+				m := msg.(*SettledMsg)
+				if m.Seq != 22 || m.T != 520 || m.Lots != -10 || m.Price != "102.50" || m.AtRunStart != "XYZ-20261201-100-C" {
+					t.Fatalf("unexpected SettledMsg: %+v", m)
+				}
+			},
+		},
+		{
+			name: "collateral",
+			raw:  `{"type":"collateral","seq":"23","t":"521","cash":"5000000","xyz":"1000","equity":"5250000","collateral":"5100000","im":"300000","mm":"150000","margins":[{"instrument":2,"im":"300000","mm":"150000"}],"positions":[{"positionId":"2","instrument":2,"lots":"-12","basis":"-120000","realised":"0","fees":"-100","funding":"50"}],"closed":{"realised":"1000","fees":"-50","funding":"25"}}`,
+			chk: func(t *testing.T, msg ServerMessage) {
+				m := msg.(*CollateralMsg)
+				if m.Seq != 23 || m.T != 521 || m.XYZ.String() != "1000" || m.Equity.String() != "5250000" ||
+					m.Collateral.String() != "5100000" || m.IM.String() != "300000" || m.MM.String() != "150000" ||
+					len(m.Margins) != 1 || m.Margins[0].Instrument != 2 {
+					t.Fatalf("unexpected CollateralMsg: %+v", m)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := decodeServerMessageStrict(t, tc.raw)
+			if msg.MessageType() != tc.name {
+				t.Fatalf("MessageType() = %q, want %q", msg.MessageType(), tc.name)
+			}
+			if tc.chk != nil {
+				tc.chk(t, msg)
+			}
+		})
 	}
 }

@@ -121,7 +121,7 @@ Handshake responses across every gateway (`rest.RunAnswer`, `ws.WelcomeMsg`, `fi
 Requires **Go 1.27** or newer (matching [`go.mod`](./go.mod)):
 
 ```sh
-go get github.com/quantstratum/xynthex-go@v0.7.0
+go get github.com/quantstratum/xynthex-go@v0.7.1
 ```
 
 ## Google Sign-In vs. Guest Bootstrap

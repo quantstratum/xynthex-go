@@ -145,33 +145,35 @@ type msgEnvelope struct {
 
 // WelcomeMsg is returned in response to Hello.
 type WelcomeMsg struct {
-	Type         string `json:"type"`
-	Protocol     uint32 `json:"protocol"`
-	Feed         uint32 `json:"feed"`
-	HeartbeatMs  uint32 `json:"heartbeatMs"`
-	CashDecimals uint32 `json:"cashDecimals"`
-	XYZQuantum   string `json:"xyzQuantum"`
+	Type         string          `json:"type"`
+	Protocol     uint32          `json:"protocol"`
+	Feed         uint32          `json:"feed"`
+	HeartbeatMs  uint32          `json:"heartbeatMs"`
+	Account      *uint32         `json:"account"`
+	RunID        string          `json:"runId"`
+	CashDecimals uint32          `json:"cashDecimals"`
+	XYZQuantum   string          `json:"xyzQuantum"`
+	StartT       *types.U64      `json:"startT,omitempty"`
+	EndT         *types.U64      `json:"endT,omitempty"`
+	Economics    *rest.Economics `json:"economics,omitempty"`
 }
 
 func (m *WelcomeMsg) MessageType() string { return "welcome" }
 
 // ErrorMsg is a protocol or request error frame.
 type ErrorMsg struct {
-	Type       string     `json:"type"`
-	ID         *uint32    `json:"id,omitempty"`
-	Reason     string     `json:"reason"`
-	Instrument *uint32    `json:"instrument,omitempty"`
-	Detail     string     `json:"detail,omitempty"`
-	ReqID      *types.U64 `json:"reqId,omitempty"`
+	Type       string  `json:"type"`
+	Reason     string  `json:"reason"`
+	ID         *uint32 `json:"id,omitempty"`
+	Instrument *uint32 `json:"instrument,omitempty"`
 }
 
 func (m *ErrorMsg) MessageType() string { return "error" }
 
 // SubscribedMsg acknowledges a subscribe or unsubscribe request.
 type SubscribedMsg struct {
-	Type  string `json:"type"`
-	ID    uint32 `json:"id"`
-	Scope string `json:"scope,omitempty"`
+	Type string `json:"type"`
+	ID   uint32 `json:"id"`
 }
 
 func (m *SubscribedMsg) MessageType() string { return "subscribed" }
@@ -212,30 +214,61 @@ type BookSnapshotMsg struct {
 
 func (m *BookSnapshotMsg) MessageType() string { return "bookSnapshot" }
 
-// BookDeltaMsg delivers an L2 order book delta part.
+// BookDeltaMsg delivers an L2 order book delta.
 type BookDeltaMsg struct {
-	rest.BookSnapshot
+	Type       string           `json:"type"`
+	FeedSeq    types.U64        `json:"feedSeq"`
+	ReleaseT   types.U64        `json:"releaseT"`
+	Instrument uint32           `json:"instrument"`
+	InstSeq    types.U64        `json:"instSeq"`
+	Levels     []rest.BookLevel `json:"levels"`
 }
 
 func (m *BookDeltaMsg) MessageType() string { return "bookDelta" }
 
 // TradeMsg delivers a public trade event.
 type TradeMsg struct {
-	rest.Trade
+	Type       string        `json:"type"`
+	FeedSeq    types.U64     `json:"feedSeq"`
+	ReleaseT   types.U64     `json:"releaseT"`
+	Instrument uint32        `json:"instrument"`
+	InstSeq    types.U64     `json:"instSeq"`
+	EventT     types.U64     `json:"eventT"`
+	TradeID    types.U64     `json:"tradeId"`
+	Price      types.Uint128 `json:"price"`
+	Qty        types.U64     `json:"qty"`
+	TakerSide  string        `json:"takerSide"`
 }
 
 func (m *TradeMsg) MessageType() string { return "trade" }
 
 // MarkMsg delivers a mark price update.
 type MarkMsg struct {
-	rest.Mark
+	Type             string                 `json:"type"`
+	FeedSeq          types.U64              `json:"feedSeq"`
+	ReleaseT         types.U64              `json:"releaseT"`
+	Instrument       uint32                 `json:"instrument"`
+	InstSeq          types.U64              `json:"instSeq"`
+	EventT           types.U64              `json:"eventT"`
+	Value            string                 `json:"value"`
+	OpenInterest     *types.U64             `json:"openInterest,omitempty"`
+	PredictedFunding *rest.PredictedFunding `json:"predictedFunding,omitempty"`
 }
 
 func (m *MarkMsg) MessageType() string { return "mark" }
 
 // FundingRateMsg delivers a funding rate update.
 type FundingRateMsg struct {
-	rest.Funding
+	Type       string    `json:"type"`
+	FeedSeq    types.U64 `json:"feedSeq"`
+	ReleaseT   types.U64 `json:"releaseT"`
+	Instrument uint32    `json:"instrument"`
+	InstSeq    types.U64 `json:"instSeq"`
+	EventT     types.U64 `json:"eventT"`
+	Rate       string    `json:"rate"`
+	Premium    string    `json:"premium"`
+	Interest   string    `json:"interest"`
+	Mark       string    `json:"mark"`
 }
 
 func (m *FundingRateMsg) MessageType() string { return "fundingRate" }
@@ -320,11 +353,20 @@ func (m *HeartbeatMsg) MessageType() string { return "heartbeat" }
 
 // RunStatusMsg reports simulation pacing and seal state.
 type RunStatusMsg struct {
-	Type      string    `json:"type"`
-	K         string    `json:"k"`
-	LagNs     types.U64 `json:"lagNs"`
-	LateCount types.U64 `json:"lateCount"`
-	Sealed    bool      `json:"sealed"`
+	Type               string                  `json:"type"`
+	K                  string                  `json:"k"`
+	LagNs              types.U64               `json:"lagNs"`
+	LateCount          types.U64               `json:"lateCount"`
+	Sealed             bool                    `json:"sealed"`
+	Phase              string                  `json:"phase,omitempty"`
+	T                  *types.U64              `json:"t,omitempty"`
+	StartT             *types.U64              `json:"startT,omitempty"`
+	EndT               *types.U64              `json:"endT,omitempty"`
+	StartWall          *types.U64              `json:"startWall,omitempty"`
+	EndWall            *types.U64              `json:"endWall,omitempty"`
+	Previous           *rest.PreviousRunStatus `json:"previous,omitempty"`
+	VerifyMismatch     *uint64                 `json:"verifyMismatch,omitempty"`
+	VerifyUnverifiable *uint64                 `json:"verifyUnverifiable,omitempty"`
 }
 
 func (m *RunStatusMsg) MessageType() string { return "runStatus" }
@@ -339,13 +381,12 @@ func (m *RunEndedMsg) MessageType() string { return "runEnded" }
 
 // SessionInfoMsg confirms an open order-entry session.
 type SessionInfoMsg struct {
-	Type         string  `json:"type"`
-	ID           *uint32 `json:"id,omitempty"`
-	Session      uint32  `json:"session"`
-	Account      uint32  `json:"account"`
-	Cod          string  `json:"cod"`
-	CashDecimals uint32  `json:"cashDecimals"`
-	XYZQuantum   string  `json:"xyzQuantum"`
+	Type         string `json:"type"`
+	Session      uint32 `json:"session"`
+	Account      uint32 `json:"account"`
+	Cod          string `json:"cod"`
+	CashDecimals uint32 `json:"cashDecimals"`
+	XYZQuantum   string `json:"xyzQuantum"`
 }
 
 func (m *SessionInfoMsg) MessageType() string { return "sessionInfo" }
@@ -377,8 +418,8 @@ type OrderHeader struct {
 type OrderAcceptedMsg struct {
 	Type string `json:"type"`
 	OrderHeader
-	ReqID      types.U64     `json:"reqId,omitempty"`
-	ReqSession uint32        `json:"reqSession,omitempty"`
+	ReqRef     types.U64     `json:"reqRef"`
+	ReqSession uint32        `json:"reqSession"`
 	Limit      types.Uint128 `json:"limit"`
 }
 
@@ -388,11 +429,11 @@ func (m *OrderAcceptedMsg) MessageType() string { return "orderAccepted" }
 type OrderRejectedMsg struct {
 	Type string `json:"type"`
 	OrderHeader
-	ReqID      types.U64 `json:"reqId,omitempty"`
-	ReqSession uint32    `json:"reqSession,omitempty"`
+	ReqRef     types.U64 `json:"reqRef"`
+	ReqSession uint32    `json:"reqSession"`
 	Reason     string    `json:"reason"`
-	SubCode    uint16    `json:"subCode,omitempty"`
-	Text       string    `json:"text,omitempty"`
+	SubCode    uint32    `json:"subCode"`
+	Text       string    `json:"text"`
 }
 
 func (m *OrderRejectedMsg) MessageType() string { return "orderRejected" }
@@ -405,7 +446,7 @@ type FillMsg struct {
 	Liquidity string        `json:"liquidity"`
 	Price     types.Uint128 `json:"price"`
 	Qty       types.U64     `json:"qty"`
-	Fee       types.Int128  `json:"fee"`
+	Fee       *types.Int128 `json:"fee,omitempty"`
 }
 
 func (m *FillMsg) MessageType() string { return "fill" }
@@ -414,8 +455,8 @@ func (m *FillMsg) MessageType() string { return "fill" }
 type OrderDoneMsg struct {
 	Type string `json:"type"`
 	OrderHeader
-	Terminal     string `json:"terminal"`
-	CancelReason string `json:"cancelReason,omitempty"`
+	Terminal     string  `json:"terminal"`
+	CancelReason *string `json:"cancelReason"`
 }
 
 func (m *OrderDoneMsg) MessageType() string { return "orderDone" }
@@ -424,8 +465,8 @@ func (m *OrderDoneMsg) MessageType() string { return "orderDone" }
 type OrderReplacedMsg struct {
 	Type string `json:"type"`
 	OrderHeader
-	ReqID      types.U64     `json:"reqId,omitempty"`
-	ReqSession uint32        `json:"reqSession,omitempty"`
+	ReqRef     types.U64     `json:"reqRef"`
+	ReqSession uint32        `json:"reqSession"`
 	Price      types.Uint128 `json:"price"`
 	Qty        types.U64     `json:"qty"`
 }
@@ -436,10 +477,10 @@ func (m *OrderReplacedMsg) MessageType() string { return "orderReplaced" }
 type ReplaceRejectedMsg struct {
 	Type string `json:"type"`
 	OrderHeader
-	ReqID      types.U64 `json:"reqId,omitempty"`
-	ReqSession uint32    `json:"reqSession,omitempty"`
+	ReqRef     types.U64 `json:"reqRef"`
+	ReqSession uint32    `json:"reqSession"`
 	Reason     string    `json:"reason"`
-	SubCode    uint16    `json:"subCode,omitempty"`
+	SubCode    uint32    `json:"subCode"`
 }
 
 func (m *ReplaceRejectedMsg) MessageType() string { return "replaceRejected" }
@@ -448,8 +489,8 @@ func (m *ReplaceRejectedMsg) MessageType() string { return "replaceRejected" }
 type CancelRejectedMsg struct {
 	Type string `json:"type"`
 	OrderHeader
-	ReqID      types.U64 `json:"reqId,omitempty"`
-	ReqSession uint32    `json:"reqSession,omitempty"`
+	ReqRef     types.U64 `json:"reqRef"`
+	ReqSession uint32    `json:"reqSession"`
 	Reason     string    `json:"reason"`
 }
 
@@ -486,12 +527,13 @@ func (m *MassCancelRejectedMsg) MessageType() string { return "massCancelRejecte
 
 // EdgeRejectMsg reports untaped gateway edge rejection of a client frame.
 type EdgeRejectMsg struct {
-	Type    string    `json:"type"`
-	ReqID   types.U64 `json:"reqId,omitempty"`
-	ClOrdID types.U64 `json:"clOrdId,omitempty"`
-	OrderID types.U64 `json:"orderId,omitempty"`
-	Reason  string    `json:"reason"`
-	Text    string    `json:"text,omitempty"`
+	Type        string    `json:"type"`
+	RefTemplate string    `json:"refTemplate"`
+	ReqRef      types.U64 `json:"reqRef"`
+	ClOrdID     types.U64 `json:"clOrdId"`
+	OrderID     types.U64 `json:"orderId"`
+	Reason      string    `json:"reason"`
+	Text        string    `json:"text"`
 }
 
 func (m *EdgeRejectMsg) MessageType() string { return "edgeReject" }
@@ -527,8 +569,8 @@ func (m *SessionClosedMsg) MessageType() string { return "sessionClosed" }
 type TriggerAcceptedMsg struct {
 	Type string `json:"type"`
 	ReportHeader
-	ReqID      types.U64     `json:"reqId,omitempty"`
-	ReqSession uint32        `json:"reqSession,omitempty"`
+	ReqRef     types.U64     `json:"reqRef"`
+	ReqSession uint32        `json:"reqSession"`
 	TriggerID  types.U64     `json:"triggerId"`
 	ClOrdID    types.U64     `json:"clOrdId"`
 	Instrument uint32        `json:"instrument"`
@@ -550,8 +592,8 @@ func (m *TriggerAcceptedMsg) MessageType() string { return "triggerAccepted" }
 type TriggerRejectedMsg struct {
 	Type string `json:"type"`
 	ReportHeader
-	ReqID      types.U64 `json:"reqId,omitempty"`
-	ReqSession uint32    `json:"reqSession,omitempty"`
+	ReqRef     types.U64 `json:"reqRef"`
+	ReqSession uint32    `json:"reqSession"`
 	ClOrdID    types.U64 `json:"clOrdId"`
 	Reason     string    `json:"reason"`
 }
@@ -573,8 +615,8 @@ func (m *TriggerFiredMsg) MessageType() string { return "triggerFired" }
 type TriggerCancelledMsg struct {
 	Type string `json:"type"`
 	ReportHeader
-	ReqID      types.U64 `json:"reqId,omitempty"`
-	ReqSession uint32    `json:"reqSession,omitempty"`
+	ReqRef     types.U64 `json:"reqRef"`
+	ReqSession uint32    `json:"reqSession"`
 	TriggerID  types.U64 `json:"triggerId"`
 	Reason     string    `json:"reason"`
 }
@@ -614,39 +656,61 @@ type LiquidationStatusMsg struct {
 
 func (m *LiquidationStatusMsg) MessageType() string { return "liquidationStatus" }
 
-// AccountSnapshotMsg delivers an account collateral and margin snapshot.
+// SnapshotPosition is one position row inside AccountSnapshotMsg.
+type SnapshotPosition struct {
+	Instrument uint32    `json:"instrument"`
+	Lots       types.I64 `json:"lots"`
+}
+
+// CollateralView holds the account's collateral and margin state.
+type CollateralView struct {
+	Seq        types.U64             `json:"seq"`
+	T          types.U64             `json:"t"`
+	Cash       types.Int128          `json:"cash"`
+	XYZ        types.Int128          `json:"xyz"`
+	Equity     types.Int128          `json:"equity"`
+	Collateral types.Int128          `json:"collateral"`
+	IM         types.Int128          `json:"im"`
+	MM         types.Int128          `json:"mm"`
+	Margins    []rest.PositionMargin `json:"margins,omitempty"`
+	Positions  []rest.PositionView   `json:"positions,omitempty"`
+	Closed     *rest.ClosedTotals    `json:"closed,omitempty"`
+}
+
+// AccountSnapshotMsg delivers the full account snapshot on account subscription.
 type AccountSnapshotMsg struct {
-	Type       string          `json:"type"`
-	Account    uint32          `json:"account"`
-	Cash       types.Int128    `json:"cash,omitempty"`
-	Base       types.Int128    `json:"base,omitempty"`
-	Equity     types.Int128    `json:"equity,omitempty"`
-	IM         types.Int128    `json:"im,omitempty"`
-	MM         types.Int128    `json:"mm,omitempty"`
-	Collateral *CollateralMsg  `json:"collateral,omitempty"`
-	Raw        json.RawMessage `json:"-"`
+	Type          string             `json:"type"`
+	ID            uint32             `json:"id"`
+	Seq           types.U64          `json:"seq"`
+	T             types.U64          `json:"t"`
+	Orders        []rest.OpenOrder   `json:"orders"`
+	Triggers      []rest.TriggerRow  `json:"triggers,omitempty"`
+	Positions     []SnapshotPosition `json:"positions"`
+	Collateral    *CollateralView    `json:"collateral"`
+	Liquidation   *rest.Liquidation  `json:"liquidation"`
+	EquityHistory []rest.EquityPoint `json:"equityHistory,omitempty"`
+	Settled       []rest.SettledRow  `json:"settled,omitempty"`
+	Raw           json.RawMessage    `json:"-"`
 }
 
 func (m *AccountSnapshotMsg) MessageType() string { return "accountSnapshot" }
 
-// OpenOrderMsg delivers an open order in an account subscription snapshot.
+// OpenOrderMsg delivers an open order update in an account subscription.
 type OpenOrderMsg struct {
-	Type       string        `json:"type"`
-	OrderID    types.U64     `json:"orderId"`
-	ClOrdID    types.U64     `json:"clOrdId"`
-	Instrument uint32        `json:"instrument"`
-	Side       string        `json:"side"`
-	Price      types.Uint128 `json:"price"`
-	Qty        types.U64     `json:"qty"`
-	Leaves     types.U64     `json:"leaves"`
-	Tif        string        `json:"tif,omitempty"`
+	Type string    `json:"type"`
+	Seq  types.U64 `json:"seq"`
+	T    types.U64 `json:"t"`
+	rest.OpenOrder
 }
 
 func (m *OpenOrderMsg) MessageType() string { return "openOrder" }
 
-// OpenTriggerMsg delivers an open trigger in an account subscription snapshot.
+// OpenTriggerMsg delivers an open trigger update in an account subscription.
 type OpenTriggerMsg struct {
-	Type string `json:"type"`
+	Type   string    `json:"type"`
+	Seq    types.U64 `json:"seq"`
+	T      types.U64 `json:"t"`
+	Status string    `json:"status"`
 	rest.TriggerRow
 }
 
@@ -654,34 +718,27 @@ func (m *OpenTriggerMsg) MessageType() string { return "openTrigger" }
 
 // PositionMsg delivers an account position update.
 type PositionMsg struct {
-	Type       string       `json:"type"`
-	Account    uint32       `json:"account,omitempty"`
-	Instrument uint32       `json:"instrument"`
-	Position   types.I64    `json:"position"`
-	Cost       types.Int128 `json:"cost,omitempty"`
+	Type       string    `json:"type"`
+	Seq        types.U64 `json:"seq"`
+	T          types.U64 `json:"t"`
+	Instrument uint32    `json:"instrument"`
+	Lots       types.I64 `json:"lots"`
 }
 
 func (m *PositionMsg) MessageType() string { return "position" }
 
 // SettledMsg delivers an expiry settlement cash flow for the account.
 type SettledMsg struct {
-	Type       string       `json:"type"`
-	Instrument uint32       `json:"instrument"`
-	Cash       types.Int128 `json:"cash"`
-	Position   types.I64    `json:"position,omitempty"`
-	AtRunStart string       `json:"atRunStart,omitempty"`
+	Type string `json:"type"`
+	rest.SettledRow
 }
 
 func (m *SettledMsg) MessageType() string { return "settled" }
 
-// CollateralMsg delivers a collateral balance update.
+// CollateralMsg delivers a collateral balance and margin update.
 type CollateralMsg struct {
-	Type      string              `json:"type"`
-	Account   uint32              `json:"account,omitempty"`
-	Cash      types.Int128        `json:"cash"`
-	Base      types.Int128        `json:"base,omitempty"`
-	Positions []rest.PositionView `json:"positions,omitempty"`
-	Closed    *rest.ClosedTotals  `json:"closed,omitempty"`
+	Type string `json:"type"`
+	CollateralView
 }
 
 func (m *CollateralMsg) MessageType() string { return "collateral" }

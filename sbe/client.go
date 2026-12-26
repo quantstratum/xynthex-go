@@ -24,10 +24,11 @@ type MdDialOptions struct {
 
 // MdClient is a connected SBE Market Data client.
 type MdClient struct {
-	conn    net.Conn
-	writeMu sync.Mutex
-	readMu  sync.Mutex
-	ack     *MdLogonAck
+	conn        net.Conn
+	writeMu     sync.Mutex
+	readMu      sync.Mutex
+	frameReader mdFrameReader
+	ack         *MdLogonAck
 }
 
 // DialMD connects over TLS to the Xynthex SBE Market Data gateway and performs MdLogon.
@@ -120,7 +121,7 @@ func (c *MdClient) ReadMessage(ctx context.Context) (MDMessage, error) {
 	if err := applyReadDeadline(c.conn, ctx); err != nil {
 		return nil, err
 	}
-	payload, err := ReadMDFrame(c.conn)
+	payload, err := c.frameReader.ReadFrame(c.conn)
 	if err != nil {
 		return nil, fmt.Errorf("sbe-md read: %w", err)
 	}
@@ -164,6 +165,7 @@ type OeClient struct {
 	nextSeqNo   uint64 // guarded by writeMu
 	writeMu     sync.Mutex
 	readMu      sync.Mutex
+	frameReader sofhFrameReader
 }
 
 // DialOE connects over TLS to the Xynthex SBE Order Entry gateway and completes
@@ -447,7 +449,7 @@ func (c *OeClient) ReadFrame(ctx context.Context) (*OEFrame, error) {
 	if err := applyReadDeadline(c.conn, ctx); err != nil {
 		return nil, err
 	}
-	payload, err := ReadSOFH(c.conn)
+	payload, err := c.frameReader.ReadFrame(c.conn)
 	if err != nil {
 		return nil, fmt.Errorf("sbe-oe read: %w", err)
 	}

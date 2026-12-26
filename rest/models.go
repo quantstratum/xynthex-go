@@ -29,23 +29,72 @@ type HistoryStatus struct {
 	AccountDropped *types.U64 `json:"accountDropped,omitempty"`
 }
 
+// PreviousRunStatus describes the run before this one and its verification state.
+type PreviousRunStatus struct {
+	RunID        string `json:"runId"`
+	Verification string `json:"verification"`
+	OutputHash   string `json:"outputHash,omitempty"`
+	Reason       string `json:"reason,omitempty"`
+}
+
+// Fee describes a fee schedule for one instrument class.
+type Fee struct {
+	MakerBps string `json:"makerBps"`
+	TakerBps string `json:"takerBps"`
+	Basis    string `json:"basis"`
+	Cap      string `json:"cap,omitempty"`
+}
+
+// Fees holds the run's fee schedules per instrument class.
+type Fees struct {
+	Linear Fee `json:"linear"`
+	Option Fee `json:"option"`
+}
+
+// Pm holds the scenario (portfolio margin) rule grids and floors.
+type Pm struct {
+	IMPriceMoves        []string `json:"imPriceMoves"`
+	MMPriceMoves        []string `json:"mmPriceMoves"`
+	VolMoves            []string `json:"volMoves"`
+	ShortOptionFloorIM  string   `json:"shortOptionFloorIm"`
+	ShortOptionFloorMM  string   `json:"shortOptionFloorMm"`
+	LinearSpreadFloorIM string   `json:"linearSpreadFloorIm"`
+	LinearSpreadFloorMM string   `json:"linearSpreadFloorMm"`
+}
+
+// Margin holds the run's margin rule and parameters.
+type Margin struct {
+	Rule     string `json:"rule"`
+	IMRate   string `json:"imRate"`
+	MMRate   string `json:"mmRate"`
+	OptIM    string `json:"optIm"`
+	OptFloor string `json:"optFloor"`
+	Pm       *Pm    `json:"pm,omitempty"`
+}
+
+// Economics holds the run's constant fee schedules and margin parameters.
+type Economics struct {
+	Fees   Fees   `json:"fees"`
+	Margin Margin `json:"margin"`
+}
+
 // StatusAnswer is returned by GET /api/v1/status.
 type StatusAnswer struct {
-	RunID              string          `json:"runId"`
-	Phase              string          `json:"phase"`
-	Sealed             bool            `json:"sealed"`
-	K                  string          `json:"k,omitempty"`
-	T                  *types.U64      `json:"t,omitempty"`
-	StartT             *types.U64      `json:"startT,omitempty"`
-	EndT               *types.U64      `json:"endT,omitempty"`
-	StartWall          *types.U64      `json:"startWall,omitempty"`
-	EndWall            *types.U64      `json:"endWall,omitempty"`
-	Previous           json.RawMessage `json:"previous,omitempty"`
-	VerifyMismatch     *uint64         `json:"verifyMismatch,omitempty"`
-	VerifyUnverifiable *uint64         `json:"verifyUnverifiable,omitempty"`
-	WaitingFor         string          `json:"waitingFor,omitempty"`
-	WaitingOn          string          `json:"waitingOn,omitempty"`
-	History            *HistoryStatus  `json:"history,omitempty"`
+	RunID              string             `json:"runId"`
+	Phase              string             `json:"phase"`
+	Sealed             bool               `json:"sealed"`
+	K                  string             `json:"k,omitempty"`
+	T                  *types.U64         `json:"t,omitempty"`
+	StartT             *types.U64         `json:"startT,omitempty"`
+	EndT               *types.U64         `json:"endT,omitempty"`
+	StartWall          *types.U64         `json:"startWall,omitempty"`
+	EndWall            *types.U64         `json:"endWall,omitempty"`
+	Previous           *PreviousRunStatus `json:"previous,omitempty"`
+	VerifyMismatch     *uint64            `json:"verifyMismatch,omitempty"`
+	VerifyUnverifiable *uint64            `json:"verifyUnverifiable,omitempty"`
+	WaitingFor         string             `json:"waitingFor,omitempty"`
+	WaitingOn          string             `json:"waitingOn,omitempty"`
+	History            *HistoryStatus     `json:"history,omitempty"`
 }
 
 // RunRow describes a historical or active exchange run returned by GET /api/v1/runs.
@@ -72,27 +121,27 @@ type RunsAnswer struct {
 
 // RunAnswer is returned by GET /api/v1/run.
 type RunAnswer struct {
-	RunID              string          `json:"runId"`
-	Phase              string          `json:"phase"`
-	Sealed             bool            `json:"sealed"`
-	K                  string          `json:"k,omitempty"`
-	T                  *types.U64      `json:"t,omitempty"`
-	StartT             *types.U64      `json:"startT,omitempty"`
-	EndT               *types.U64      `json:"endT,omitempty"`
-	StartWall          *types.U64      `json:"startWall,omitempty"`
-	EndWall            *types.U64      `json:"endWall,omitempty"`
-	Previous           json.RawMessage `json:"previous,omitempty"`
-	VerifyMismatch     *uint64         `json:"verifyMismatch,omitempty"`
-	VerifyUnverifiable *uint64         `json:"verifyUnverifiable,omitempty"`
-	WaitingFor         string          `json:"waitingFor,omitempty"`
-	WaitingOn          string          `json:"waitingOn,omitempty"`
-	CashDecimals       uint32          `json:"cashDecimals"`
-	XYZQuantum         string          `json:"xyzQuantum"`
-	Economics          json.RawMessage `json:"economics,omitempty"`
-	LagNs              types.U64       `json:"lagNs"`
-	LateCount          types.U64       `json:"lateCount"`
-	FeedSeq            types.U64       `json:"feedSeq"`
-	ReleaseT           types.U64       `json:"releaseT"`
+	RunID              string             `json:"runId"`
+	Phase              string             `json:"phase"`
+	Sealed             bool               `json:"sealed"`
+	K                  string             `json:"k,omitempty"`
+	T                  *types.U64         `json:"t,omitempty"`
+	StartT             *types.U64         `json:"startT,omitempty"`
+	EndT               *types.U64         `json:"endT,omitempty"`
+	StartWall          *types.U64         `json:"startWall,omitempty"`
+	EndWall            *types.U64         `json:"endWall,omitempty"`
+	Previous           *PreviousRunStatus `json:"previous,omitempty"`
+	VerifyMismatch     *uint64            `json:"verifyMismatch,omitempty"`
+	VerifyUnverifiable *uint64            `json:"verifyUnverifiable,omitempty"`
+	WaitingFor         string             `json:"waitingFor,omitempty"`
+	WaitingOn          string             `json:"waitingOn,omitempty"`
+	CashDecimals       uint32             `json:"cashDecimals"`
+	XYZQuantum         string             `json:"xyzQuantum"`
+	Economics          *Economics         `json:"economics,omitempty"`
+	LagNs              types.U64          `json:"lagNs"`
+	LateCount          types.U64          `json:"lateCount"`
+	FeedSeq            types.U64          `json:"feedSeq"`
+	ReleaseT           types.U64          `json:"releaseT"`
 }
 
 // InstrumentDefinition describes a listed instrument.
@@ -124,13 +173,20 @@ type InstrumentDefinition struct {
 
 // PastInstrument represents a previously expired or delisted instrument.
 type PastInstrument struct {
-	Instrument uint32    `json:"instrument"`
-	Symbol     string    `json:"symbol"`
-	Kind       string    `json:"kind"`
-	Expiry     types.U64 `json:"expiry,omitempty"`
-	Strike     string    `json:"strike,omitempty"`
-	PutCall    string    `json:"putCall,omitempty"`
-	Status     string    `json:"status,omitempty"`
+	Symbol         string     `json:"symbol"`
+	Kind           string     `json:"kind"`
+	Underlying     string     `json:"underlying"`
+	Quote          string     `json:"quote"`
+	Settlement     string     `json:"settlement"`
+	Expiry         types.U64  `json:"expiry"`
+	Strike         string     `json:"strike"`
+	PutCall        string     `json:"putCall"`
+	Tick           string     `json:"tick"`
+	Lot            string     `json:"lot"`
+	ContractSize   string     `json:"contractSize"`
+	Status         *string    `json:"status"`
+	StatusT        *types.U64 `json:"statusT"`
+	LastInstrument uint32     `json:"lastInstrument"`
 }
 
 // InstrumentsAnswer is returned by GET /api/v1/instruments.
@@ -185,7 +241,6 @@ type IndexPoint struct {
 // SettlementPrice is a settlement price for an expiry.
 type SettlementPrice struct {
 	Expiry types.U64 `json:"expiry"`
-	EventT types.U64 `json:"eventT,omitempty"`
 	Price  string    `json:"price"`
 }
 
@@ -197,16 +252,13 @@ type ReferenceAnswer struct {
 	ReleaseT    types.U64         `json:"releaseT"`
 }
 
-// Mark represents a mark price update for an instrument.
+// Mark represents an instrument's last mark price in GET /api/v1/marks.
 type Mark struct {
-	Type         string     `json:"type,omitempty"`
-	FeedSeq      types.U64  `json:"feedSeq,omitempty"`
-	ReleaseT     types.U64  `json:"releaseT,omitempty"`
 	Instrument   uint32     `json:"instrument"`
 	InstSeq      types.U64  `json:"instSeq"`
-	EventT       types.U64  `json:"eventT"`
 	Value        string     `json:"value"`
-	OpenInterest *types.U64 `json:"openInterest,omitempty"`
+	OpenInterest *types.U64 `json:"openInterest"`
+	Status       string     `json:"status"`
 }
 
 // MarksAnswer is returned by GET /api/v1/marks.
@@ -216,26 +268,21 @@ type MarksAnswer struct {
 	ReleaseT types.U64 `json:"releaseT"`
 }
 
-// Funding holds a published funding rate entry.
+// Funding holds a published funding rate entry in GET /api/v1/funding/{id}.
 type Funding struct {
-	Type       string    `json:"type,omitempty"`
-	FeedSeq    types.U64 `json:"feedSeq,omitempty"`
-	ReleaseT   types.U64 `json:"releaseT,omitempty"`
-	Instrument uint32    `json:"instrument"`
-	InstSeq    types.U64 `json:"instSeq"`
-	EventT     types.U64 `json:"eventT"`
-	Rate       string    `json:"rate"`
-	Premium    string    `json:"premium"`
-	Interest   string    `json:"interest"`
-	Mark       string    `json:"mark"`
+	T        types.U64 `json:"t"`
+	Rate     string    `json:"rate"`
+	Premium  string    `json:"premium"`
+	Interest string    `json:"interest"`
+	Mark     string    `json:"mark"`
 }
 
 // PredictedFunding holds the predicted next funding rate.
 type PredictedFunding struct {
-	Rate     string     `json:"rate"`
-	Premium  string     `json:"premium,omitempty"`
-	Interest string     `json:"interest,omitempty"`
-	NextT    *types.U64 `json:"nextT,omitempty"`
+	Rate         string    `json:"rate"`
+	Premium      string    `json:"premium"`
+	Interest     string    `json:"interest"`
+	NextFundingT types.U64 `json:"nextFundingT"`
 }
 
 // FundingAnswer is returned by GET /api/v1/funding/{id}.
@@ -273,18 +320,12 @@ type BookAnswer struct {
 	ReleaseT types.U64    `json:"releaseT"`
 }
 
-// Trade represents a public trade print.
+// Trade represents a public trade print in GET /api/v1/trades/{id}.
 type Trade struct {
-	Type       string        `json:"type,omitempty"`
-	FeedSeq    types.U64     `json:"feedSeq,omitempty"`
-	ReleaseT   types.U64     `json:"releaseT,omitempty"`
-	Instrument uint32        `json:"instrument"`
-	InstSeq    types.U64     `json:"instSeq"`
-	EventT     types.U64     `json:"eventT"`
-	TradeID    types.U64     `json:"tradeId"`
-	Price      types.Uint128 `json:"price"`
-	Qty        types.U64     `json:"qty"`
-	TakerSide  string        `json:"takerSide"`
+	TradeID   types.U64     `json:"tradeId"`
+	Price     types.Uint128 `json:"price"`
+	Qty       types.U64     `json:"qty"`
+	TakerSide string        `json:"takerSide"`
 }
 
 // TradesAnswer is returned by GET /api/v1/trades/{id}.
@@ -298,25 +339,26 @@ type TradesAnswer struct {
 // Bar is an OHLCV candle bar in exact ticks and lots.
 type Bar struct {
 	T      types.U64     `json:"t"`
-	Open   types.Uint128 `json:"o"`
-	High   types.Uint128 `json:"h"`
-	Low    types.Uint128 `json:"l"`
-	Close  types.Uint128 `json:"c"`
-	Volume types.U64     `json:"v"`
-	PQ     types.Uint128 `json:"pq,omitempty"`
-	Trades types.U64     `json:"n,omitempty"`
+	Open   types.Uint128 `json:"open"`
+	High   types.Uint128 `json:"high"`
+	Low    types.Uint128 `json:"low"`
+	Close  types.Uint128 `json:"close"`
+	Volume types.U64     `json:"volume"`
+	PQ     types.Uint128 `json:"pq"`
+	Trades uint32        `json:"trades"`
 }
 
 // Gap describes a discontinuity in candle history.
 type Gap struct {
-	From   types.U64 `json:"from"`
-	To     types.U64 `json:"to"`
-	Reason string    `json:"reason,omitempty"`
+	From     types.U64 `json:"from"`
+	To       types.U64 `json:"to"`
+	Reason   string    `json:"reason"`
+	Releases types.U64 `json:"releases"`
 }
 
 // CandlesAnswer is returned by GET /api/v1/candles/{key}.
 type CandlesAnswer struct {
-	Instrument  uint32        `json:"instrument"`
+	Instrument  *uint32       `json:"instrument"`
 	Symbol      string        `json:"symbol,omitempty"`
 	TF          string        `json:"tf"`
 	Bars        []Bar         `json:"bars"`
@@ -340,10 +382,10 @@ type CandlesAnswer struct {
 // IndexBar is an OHLC index bar in exact decimal strings.
 type IndexBar struct {
 	T     types.U64 `json:"t"`
-	Open  string    `json:"o"`
-	High  string    `json:"h"`
-	Low   string    `json:"l"`
-	Close string    `json:"c"`
+	Open  string    `json:"open"`
+	High  string    `json:"high"`
+	Low   string    `json:"low"`
+	Close string    `json:"close"`
 }
 
 // IndexAnswer is returned by GET /api/v1/index.
@@ -358,6 +400,7 @@ type IndexAnswer struct {
 type TriggerRow struct {
 	TriggerID  types.U64     `json:"triggerId"`
 	ClOrdID    types.U64     `json:"clOrdId"`
+	Session    uint32        `json:"session"`
 	Instrument uint32        `json:"instrument"`
 	Side       string        `json:"side"`
 	Qty        types.U64     `json:"qty"`
@@ -380,7 +423,6 @@ type TriggersAnswer struct {
 type EquityPoint struct {
 	T      types.U64    `json:"t"`
 	Equity types.Int128 `json:"equity"`
-	Cash   types.Int128 `json:"cash,omitempty"`
 }
 
 // EquityAnswer is returned by GET /api/v1/equity.
@@ -446,6 +488,8 @@ type MassCancelQuery struct {
 type OrderAnswer struct {
 	Outcome   string            `json:"outcome"`
 	Reason    string            `json:"reason,omitempty"`
+	Param     string            `json:"param,omitempty"`
+	Detail    string            `json:"detail,omitempty"`
 	OrderID   *types.U64        `json:"orderId,omitempty"`
 	ClOrdID   *types.U64        `json:"clOrdId,omitempty"`
 	TriggerID *types.U64        `json:"triggerId,omitempty"`
@@ -459,6 +503,8 @@ type OrderAnswer struct {
 type MassCancelAnswer struct {
 	Outcome           string            `json:"outcome"`
 	Reason            string            `json:"reason,omitempty"`
+	Param             string            `json:"param,omitempty"`
+	Detail            string            `json:"detail,omitempty"`
 	Orders            *uint32           `json:"orders,omitempty"`
 	TriggersCancelled *uint32           `json:"triggersCancelled,omitempty"`
 	Reports           []json.RawMessage `json:"reports"`
@@ -515,6 +561,13 @@ type ClosedTotals struct {
 	Realised types.Int128 `json:"realised"`
 	Fees     types.Int128 `json:"fees"`
 	Funding  types.Int128 `json:"funding"`
+}
+
+// PositionMargin holds one position's initial and maintenance margin under the M2 rule.
+type PositionMargin struct {
+	Instrument uint32       `json:"instrument"`
+	IM         types.Int128 `json:"im"`
+	MM         types.Int128 `json:"mm"`
 }
 
 // CollateralTotals holds account-level collateral and margin totals.
