@@ -151,8 +151,8 @@ func TestDec128RoundTrip(t *testing.T) {
 }
 
 func TestReasonCodes(t *testing.T) {
-	if XynthexServerVersion != "1.2.37" {
-		t.Fatalf("XynthexServerVersion = %q, want 1.2.37", XynthexServerVersion)
+	if XynthexServerVersion != "1.2.60" {
+		t.Fatalf("XynthexServerVersion = %q, want 1.2.60", XynthexServerVersion)
 	}
 	if WSCloseReasonTakenOver != "takenOver" {
 		t.Fatalf("WSCloseReasonTakenOver = %q, want takenOver", WSCloseReasonTakenOver)

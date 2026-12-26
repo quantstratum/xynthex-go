@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Go Reference](https://pkg.go.dev/badge/github.com/quantstratum/xynthex-go.svg)](https://pkg.go.dev/github.com/quantstratum/xynthex-go)
 [![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-go)](https://github.com/quantstratum/xynthex-go/releases)
-[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.37-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.37)
+[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.60-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.60)
 [![Go](https://img.shields.io/badge/go-1.27%2B-00ADD8.svg)](./go.mod)
 [![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-go.svg)](https://github.com/quantstratum/xynthex-go/stargazers)
 [![Issues](https://img.shields.io/github/issues/quantstratum/xynthex-go.svg)](https://github.com/quantstratum/xynthex-go/issues)
@@ -22,6 +22,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 | `xynthex-go` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
 |---|---|---|---|---|
+| `v0.7.x` | `1.2.60` | `1.2.60` (24 trading + 11 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `v0.6.x` | `1.2.37` | `1.2.37` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `v0.5.x` | `1.2.20` | `1.2.20` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `v0.4.x` | `1.2.12` | `1.2.12` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
@@ -31,7 +32,8 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 ## Key Features
 
-- **Complete Coverage of All Five TLS Gateways (Xynthex v1.2.37)**:
+- **Complete Coverage of Account Management and All Five TLS Gateways (Xynthex v1.2.60)**:
+  - **Auth & API Keys (`auth`)**: Concurrency-safe HTTPS client for `/auth/*` covering guest onboarding (`CreateGuest`), session logout (`Logout`), account profile and preferences (`Me`, `UpdateAccount`), test-fund deposits (`Deposit` with exact `int64` quanta bounds validation), API key lifecycle (`ListAPIKeys`, `CreateAPIKey`, `RevokeAPIKey` with `allowSelf`), short-lived gateway tokens (`GatewayToken`), and one-call `BootstrapGuest` provisioning. Secrets (`Token`, `xynthex_session` cookie, Bearer API key) are redacted in `String()` and `GoString()`.
   - **REST (`rest`)**: Typed client for public endpoint discovery (`/auth/config`), venue status (including typed `HistoryStatus` with `AccountDropped`), OpenAPI 3.1.0 schema, run history (`Runs` via `GET /api/v1/runs`), instruments (with `RunID`), L2 books, trades, OHLCV candles, index series, marks, funding, account summary (`Account` via `GET /api/v1/account`, including `ClosedTotals` via `collateral.closed`, `PreviousRun`, and `SettledRow.AtRunStart`), open positions and option Greeks (`Positions` via `GET /api/v1/positions`, `Position` via `GET /api/v1/positions/{positionId}`), account equity, REST order entry (`GET`/`POST`/`PUT`/`DELETE /api/v1/orders`, `/api/v1/client-orders`, supporting either `Instrument` or `Symbol` on `NewOrderBody`), mass cancel, trigger placement/cancellation, fills (including `FillsQuery.ADL` and `FillsQuery.RunID` filtering), and session management.
   - **WebSocket (`ws`)**: Full-duplex JSON streaming for L2 snapshots/deltas, trades, reference feeds, definitions, account state (including per-position snapshots and `ClosedTotals` via `collateral.closed` in `collateral` and `accountSnapshot.collateral`), order entry (including `postOnly`, `reduceOnly`, and session takeover via `OpenSessionWithTakeover` / `types.WSCloseReasonTakenOver`), mass cancel (`massCancel`, `massCancelReport`, `massCancelRejected`), conditional triggers, and execution report replay.
   - **FIX 4.4 (`fix`)**: Wire-exact `SOH` (`0x01`) codec with BodyLength (`9`) and CheckSum (`10`) validation, dynamic `SenderCompID` (`ACC<account_id>`), session lifecycle (`A`, `5`, `0`, `1`), orders (`D`, `F`, `G`) with `ExecInst (18)` (`6`, `E`, `6 E`) and `OcoGroup (20021)`, mass cancel (`q`, `r`), security list (`x`), and account report replay (`U1`).
@@ -41,7 +43,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
   - All prices, quantities, cash quanta, ticks, and scaled decimals are represented using exact integer and decimal primitives (`types.U64`, `types.I64`, `types.Uint128`, `types.Int128`, `types.Dec128`).
   - Lossless round-tripping across JSON decimal strings, FIX decimal tags, and little-endian SBE binary fields.
 - **Stdlib-First Minimal Dependency Footprint**:
-  - Four of the five packages (`types`, `rest`, `fix`, `sbe`) use **zero third-party dependencies**, relying exclusively on the Go standard library (`net/http`, `crypto/tls`, `encoding/binary`, `math/big`).
+  - Five of the six packages (`types`, `auth`, `rest`, `fix`, `sbe`) use **zero third-party dependencies**, relying exclusively on the Go standard library (`net/http`, `crypto/tls`, `encoding/binary`, `math/big`).
   - Only `ws` depends on a single external module (`github.com/coder/websocket`).
 - **`context.Context` Everywhere**:
   - Every network dial, handshake, HTTP request, and framed read/write honors `context.Context` cancellation and deadlines.
@@ -54,19 +56,22 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 ```mermaid
 flowchart LR
-    App["Go Trading Bot / Research Client"] --> REST["rest\nHTTPS /api/v1/* & /auth/config"]
+    App["Go Trading Bot / Research Client"] --> AUTH["auth\nHTTPS /auth/* (Session / API Keys)"]
+    App --> REST["rest\nHTTPS /api/v1/* & /auth/config"]
     App --> WS["ws\nWSS /ws JSON"]
     App --> FIX["fix\nFIX 4.4 over TLS :9878"]
     App --> SBEOE["sbe.OeClient\nSOFH + FIXP + SBE over TLS :9879"]
     App --> SBEMD["sbe.MdClient\n4B LE + SBE over TLS :9880"]
 
-    REST --> Types["types\nU64, I64, Uint128, Int128, Dec128,\nReasonCode (0..34), Enums"]
+    AUTH --> Types["types\nU64, I64, Uint128, Int128, Dec128,\nReasonCode (0..34), Enums"]
+    REST --> Types
     WS --> Types
     FIX --> Types
     SBEOE --> Types
     SBEMD --> Types
 
-    REST --> Edge["xynthex.quantstratum.com\n(Unified Ed25519 API Keys)"]
+    AUTH --> Edge["xynthex.quantstratum.com\n(Unified Ed25519 API Keys)"]
+    REST --> Edge
     WS --> Edge
     FIX --> Edge
     SBEOE --> Edge
@@ -78,6 +83,7 @@ flowchart LR
 | Package | Import Path | Role | External Dependencies |
 |---|---|---|---|
 | `types` | `github.com/quantstratum/xynthex-go/types` | Exact numeric primitives (`U64`, `I64`, `Uint128`, `Int128`, `Dec128`), S1 reason codes (`0..34`), protocol enums, `APIError`, and default TLS endpoints | None (stdlib only) |
+| `auth` | `github.com/quantstratum/xynthex-go/auth` | Concurrency-safe HTTPS account and API key client (`/auth/*`), in-memory session cookie handling, secret redaction, and `BootstrapGuest` helper | None (stdlib only) |
 | `rest` | `github.com/quantstratum/xynthex-go/rest` | Concurrency-safe HTTPS REST client for `/auth/config` and all `/api/v1/*` market-data, account/positions, order-entry, trigger, fill (`adl`), and session endpoints | None (stdlib only) |
 | `ws` | `github.com/quantstratum/xynthex-go/ws` | Typed WebSocket client covering `Hello`/`Welcome` handshake, market-data subscriptions, order entry, mass cancel, triggers, and replay | `github.com/coder/websocket` |
 | `fix` | `github.com/quantstratum/xynthex-go/fix` | FIX 4.4 `SOH` wire codec, checksum and length validation, typed message parser, and TLS TCP order-entry client (including `q`/`r` mass cancel and `20021` OCO) | None (stdlib only) |
@@ -115,12 +121,93 @@ Handshake responses across every gateway (`rest.RunAnswer`, `ws.WelcomeMsg`, `fi
 Requires **Go 1.27** or newer (matching [`go.mod`](./go.mod)):
 
 ```sh
-go get github.com/quantstratum/xynthex-go@v0.6.0
+go get github.com/quantstratum/xynthex-go@v0.7.0
 ```
+
+## Google Sign-In vs. Guest Bootstrap
+
+- **Temporary Guest Accounts (Zero Browser Setup)**: Call `auth.BootstrapGuest(ctx, types.DefaultRESTBaseURL, opts)` to create a temporary 24-hour guest account, optionally update its role/cancel-on-disconnect preferences and deposit test funds, mint an Ed25519 API key, and receive a ready-to-use `rest.Client`. Note that calling `sess.Auth.Logout(ctx)` on a guest account permanently deletes the guest account and revokes all of its API keys.
+- **Persistent Google Accounts (Browser-Only OIDC)**: Google sign-in (`/auth/google/login` and `/auth/google/callback`) uses browser OIDC with PKCE and cannot be automated from a script. Sign in once at [https://xynthex.quantstratum.com](https://xynthex.quantstratum.com), create a personal API key with the `account` scope (plus `trade` if you also want to trade with it), and pass it to `auth.NewClient(types.DefaultRESTBaseURL, auth.WithAPIKey(os.Getenv("XYNTHEX_ACCOUNT_KEY")))`.
+
+## Web-to-Client Action Mapping
+
+| Web App Action | HTTP / Protocol Route | `xynthex-go` Method |
+|---|---|---|
+| Continue with temporary account | `POST /auth/guest` | `auth.Client.CreateGuest(ctx)` or `auth.BootstrapGuest(ctx, baseURL, opts)` |
+| Log out | `POST /auth/logout` | `auth.Client.Logout(ctx)` |
+| Profile & Funds (view account) | `GET /auth/me` | `auth.Client.Me(ctx)` |
+| Profile & Funds (role / cancel on disconnect) | `PATCH /auth/account` | `auth.Client.UpdateAccount(ctx, body)` |
+| Deposit test funds | `POST /auth/deposit` | `auth.Client.Deposit(ctx, body)` |
+| API Keys (list) | `GET /auth/api-keys` | `auth.Client.ListAPIKeys(ctx)` |
+| Create API key | `POST /auth/api-keys` | `auth.Client.CreateAPIKey(ctx, body)` |
+| Revoke API key | `DELETE /auth/api-keys/{id}` | `auth.Client.RevokeAPIKey(ctx, id, allowSelf)` |
+| Short-lived web gateway token (session only) | `POST /auth/gateway-token` | `auth.Client.GatewayToken(ctx)` |
+| Discover endpoints & auth modes | `GET /auth/config` | `auth.Client.Config(ctx)` / `rest.Client.AuthConfig(ctx)` |
+| Venue status & active run | `GET /api/v1/status`, `GET /api/v1/run` | `rest.Client.Status(ctx)`, `rest.Client.Run(ctx)` |
+| Account balances, positions & fills | `GET /api/v1/account`, `/positions`, `/fills` | `rest.Client.Account(ctx)`, `Positions(ctx, ...)`, `Fills(ctx, ...)` |
+| Place / replace / cancel orders | `POST`/`PUT`/`DELETE /api/v1/orders` | `rest.Client.PlaceOrder`, `ReplaceOrder`, `CancelOrder`, `MassCancel` |
+| Live orderbook & execution stream | `WSS /ws` | `ws.Dial(ctx, ...)`, `Subscribe`, `OpenSession`, `NewOrder`, `MassCancel` |
+| Low-latency binary / FIX order entry | TLS `:9878`, `:9879`, `:9880` | `fix.Dial`, `sbe.DialOE`, `sbe.DialMD` |
 
 ## Quick Start
 
-Set your Ed25519 API key in `XYNTHEX_TOKEN` (and numeric account ID for FIX / SBE-OE). All clients default to the live TLS endpoints at `xynthex.quantstratum.com`.
+### 0. Zero-Setup Guest Bootstrap (`auth`)
+
+This example works directly against the live venue at `https://xynthex.quantstratum.com` with no prior API key or browser sign-in:
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/quantstratum/xynthex-go/auth"
+	"github.com/quantstratum/xynthex-go/types"
+)
+
+func main() {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	role := auth.RoleMarketMaker
+	cash := int64(10_000_000_000) // 10,000 USDC in 10^-6 quanta
+	sess, err := auth.BootstrapGuest(ctx, types.DefaultRESTBaseURL, &auth.BootstrapGuestOptions{
+		Role:  &role,
+		Cash:  &cash,
+		Label: "quickstart-bot",
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	// Logging out a guest account deletes the temporary account and revokes its keys.
+	defer func() {
+		_, _ = sess.Auth.Logout(context.Background())
+	}()
+
+	fmt.Printf("guest account=%d senderCompId=%s key=%s capped=%v\n",
+		sess.User.AccountID, sess.User.SenderCompID, sess.APIKey.Key.ID, sess.APIKey.Capped)
+
+	// Query the trading REST API immediately using the provisioned key.
+	acct, err := sess.REST.Account(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("active positions=%d ws=%s\n", acct.PositionCount, sess.WSURL())
+
+	// Manage keys with an account-scoped Bearer token (same pattern for Google accounts).
+	keyClient := auth.NewClient(types.DefaultRESTBaseURL, auth.WithAPIKey(sess.APIKey.Token))
+	keys, err := keyClient.ListAPIKeys(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("total api keys: %d\n", len(keys.Keys))
+}
+```
+
+Set your Ed25519 API key in `XYNTHEX_TOKEN` (and numeric account ID for FIX / SBE-OE) for the gateway examples below. All clients default to the live TLS endpoints at `xynthex.quantstratum.com`.
 
 ### 1. REST API (`rest`)
 
@@ -362,6 +449,7 @@ _ = oe.Terminate(ctx, 0, "done")
 ```text
 xynthex-go/
 ├── types/                # Exact numeric types (U64, I64, Uint128, Int128, Dec128), S1 reason codes, enums
+├── auth/                 # HTTPS account & API key client (/auth/*), cookie handling, BootstrapGuest
 ├── rest/                 # HTTPS REST client (/auth/config, /api/v1/*) and JSON response models
 ├── ws/                   # WSS client, Hello/Welcome handshake, market data, orders, and triggers
 ├── fix/                  # FIX 4.4 SOH codec, checksum validation, message parser, and TLS client
