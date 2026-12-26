@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Go Reference](https://pkg.go.dev/badge/github.com/quantstratum/xynthex-go.svg)](https://pkg.go.dev/github.com/quantstratum/xynthex-go)
 [![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-go)](https://github.com/quantstratum/xynthex-go/releases)
-[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.61-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.61)
+[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.62-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.62)
 [![Go](https://img.shields.io/badge/go-1.27%2B-00ADD8.svg)](./go.mod)
 [![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-go.svg)](https://github.com/quantstratum/xynthex-go/stargazers)
 [![Issues](https://img.shields.io/github/issues/quantstratum/xynthex-go.svg)](https://github.com/quantstratum/xynthex-go/issues)
@@ -22,7 +22,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 | `xynthex-go` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
 |---|---|---|---|---|
-| `v0.8.x` | `1.2.61` | `1.2.61` (24 trading + 11 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
+| `v0.8.x` | `1.2.62` | `1.2.62` (24 trading + 11 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `v0.7.x` | `1.2.61` | `1.2.61` (24 trading + 11 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `v0.6.x` | `1.2.37` | `1.2.37` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `v0.5.x` | `1.2.20` | `1.2.20` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
@@ -33,7 +33,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 ## Key Features
 
-- **Complete Coverage of Account Management and All Five TLS Gateways (Xynthex v1.2.61)**:
+- **Complete Coverage of Account Management and All Five TLS Gateways (Xynthex v1.2.62)**:
   - **Composite Trading Actions (`trading`)**: Pure exact-integer planners (`PlanClosePosition`, `PlanCloseAll`, `BuildTpSlTickets`) plus `RestTrader` and `WsTrader` orchestrators for `ClosePosition`, `CloseAllPositions`, multi-session `CancelAllOrders`, `PlaceTpSl` with automatic OCO rollback on partial rejection, `ReplaceTriggers` (place new `ReduceOnly` triggers first; cancel old only if all new are accepted), and strictly opt-in `PlaceTriggersAgain`.
   - **Auth & API Keys (`auth`)**: Concurrency-safe HTTPS client for `/auth/*` covering guest onboarding (`CreateGuest`), session logout (`Logout`), account profile and preferences (`Me`, `UpdateAccount`), test-fund deposits (`Deposit` with exact `int64` quanta bounds validation), API key lifecycle (`ListAPIKeys`, `CreateAPIKey`, `RevokeAPIKey` with `allowSelf`), short-lived gateway tokens (`GatewayToken`), and one-call `BootstrapGuest` provisioning. Secrets (`Token`, `xynthex_session` cookie, Bearer API key) are redacted in `String()` and `GoString()`.
   - **REST (`rest`)**: Typed client for public endpoint discovery (`/auth/config`), venue status (including typed `HistoryStatus` with `AccountDropped`), OpenAPI 3.1.0 schema, run history (`Runs` via `GET /api/v1/runs`), instruments (with `RunID`), L2 books, trades, OHLCV candles, index series, marks, funding, account summary (`Account` via `GET /api/v1/account`, including `ClosedTotals` via `collateral.closed`, `PreviousRun`, and `SettledRow.AtRunStart`), open positions and option Greeks (`Positions` via `GET /api/v1/positions`, `Position` via `GET /api/v1/positions/{positionId}`), account equity, REST order entry (`GET`/`POST`/`PUT`/`DELETE /api/v1/orders`, `/api/v1/client-orders`, supporting either `Instrument` or `Symbol` on `NewOrderBody`), mass cancel, trigger placement/cancellation, fills (including `FillsQuery.ADL` and `FillsQuery.RunID` filtering), and session management.
@@ -124,7 +124,7 @@ Handshake responses across every gateway (`rest.RunAnswer`, `ws.WelcomeMsg`, `fi
 Requires **Go 1.27** or newer (matching [`go.mod`](./go.mod)):
 
 ```sh
-go get github.com/quantstratum/xynthex-go@v0.8.0
+go get github.com/quantstratum/xynthex-go@v0.8.1
 ```
 
 ## Google Sign-In vs. Guest Bootstrap
@@ -383,6 +383,8 @@ func main() {
 ```
 
 ### 3. WebSocket (`ws`)
+
+The venue closes a WebSocket connection with `HeartbeatTimeout` if it receives no `Pong` within three heartbeat intervals (the interval is reported in `welcome.HeartbeatMs`, typically `5000` ms). `ws.Client` runs a background reader goroutine after `Dial` completes so `Ping` frames are answered automatically and incoming frames are queued even when the application is not calling `ReadMessage`. If the venue closes the connection, subsequent sends return an error immediately. Always call `client.Close()` when finished to stop the background reader.
 
 ```go
 client, welcome, err := ws.Dial(ctx, ws.DialOptions{

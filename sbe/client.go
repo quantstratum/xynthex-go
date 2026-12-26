@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"strconv"
 	"sync"
 	"time"
 
@@ -243,7 +244,7 @@ func NewOeClientFromConn(ctx context.Context, conn net.Conn, opts OeDialOptions)
 	switch m := frame.FIXP.(type) {
 	case *FIXPNegotiationResponse:
 	case *FIXPNegotiationReject:
-		return nil, nil, fmt.Errorf("sbe-oe negotiate rejected (code %d): %s", m.Code, m.Reason)
+		return nil, nil, formatFIXPReject("Negotiate", FIXPNegotiationRejectCodeName(m.Code), m.Code, m.Reason)
 	default:
 		return nil, nil, fmt.Errorf("sbe-oe expected NegotiationResponse, got fixp template %d", frame.FIXP.FIXPTemplateID())
 	}
@@ -273,7 +274,7 @@ func NewOeClientFromConn(ctx context.Context, conn net.Conn, opts OeDialOptions)
 	case *FIXPEstablishmentAck:
 		return c, m, nil
 	case *FIXPEstablishmentReject:
-		return nil, nil, fmt.Errorf("sbe-oe establish rejected (code %d): %s", m.Code, m.Reason)
+		return nil, nil, formatFIXPReject("Establish", FIXPEstablishmentRejectCodeName(m.Code), m.Code, m.Reason)
 	default:
 		return nil, nil, fmt.Errorf("sbe-oe expected EstablishmentAck, got fixp template %d", frame.FIXP.FIXPTemplateID())
 	}
@@ -517,6 +518,19 @@ func applyReadDeadline(conn net.Conn, ctx context.Context) error {
 		return conn.SetReadDeadline(dl)
 	}
 	return conn.SetReadDeadline(time.Time{})
+}
+
+func formatFIXPReject(step, codeName string, code uint8, reason string) error {
+	var codeDesc string
+	if codeName == strconv.FormatUint(uint64(code), 10) {
+		codeDesc = fmt.Sprintf("code %d", code)
+	} else {
+		codeDesc = fmt.Sprintf("%s, code %d", codeName, code)
+	}
+	if reason != "" {
+		return fmt.Errorf("sbe-oe %s rejected (%s): %s", step, codeDesc, reason)
+	}
+	return fmt.Errorf("sbe-oe %s rejected (%s)", step, codeDesc)
 }
 
 func isZeroSessionID(sid [16]byte) bool {

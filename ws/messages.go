@@ -164,10 +164,12 @@ func (m *WelcomeMsg) MessageType() string { return "welcome" }
 
 // ErrorMsg is a protocol or request error frame.
 type ErrorMsg struct {
-	Type       string  `json:"type"`
-	Reason     string  `json:"reason"`
-	ID         *uint32 `json:"id,omitempty"`
-	Instrument *uint32 `json:"instrument,omitempty"`
+	Type       string     `json:"type"`
+	Reason     string     `json:"reason"`
+	ID         *uint32    `json:"id,omitempty"`
+	Instrument *uint32    `json:"instrument,omitempty"`
+	ReqID      *types.U64 `json:"reqId,omitempty"`
+	ClOrdID    *types.U64 `json:"clOrdId,omitempty"`
 }
 
 func (m *ErrorMsg) MessageType() string { return "error" }

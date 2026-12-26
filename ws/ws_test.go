@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/quantstratum/xynthex-go/types"
@@ -503,7 +505,14 @@ func TestWSAllServerMessagesStrictContract(t *testing.T) {
 		},
 		{
 			name: "error",
-			raw:  `{"type":"error","reason":"UnknownInstrument","id":1,"instrument":99}`,
+			raw:  `{"type":"error","reason":"UnknownInstrument","id":1,"instrument":99,"reqId":"700","clOrdId":"1000"}`,
+			chk: func(t *testing.T, msg ServerMessage) {
+				m := msg.(*ErrorMsg)
+				if m.Reason != "UnknownInstrument" || m.ID == nil || *m.ID != 1 || m.Instrument == nil || *m.Instrument != 99 ||
+					m.ReqID == nil || *m.ReqID != 700 || m.ClOrdID == nil || *m.ClOrdID != 1000 {
+					t.Fatalf("unexpected ErrorMsg: %+v", m)
+				}
+			},
 		},
 		{
 			name: "subscribed",
@@ -809,4 +818,203 @@ func TestWSAllServerMessagesStrictContract(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWSBackgroundPingPongAndClosedSend(t *testing.T) {
+	t.Run("idle_client_answers_pings_and_accepts_order", func(t *testing.T) {
+		const pingInterval = 35 * time.Millisecond
+		const requiredPings = 4
+
+		var pongs atomic.Int32
+		pingsDone := make(chan struct{})
+		srvErrCh := make(chan error, 1)
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				srvErrCh <- err
+				return
+			}
+			defer func() {
+				_ = conn.Close(websocket.StatusNormalClosure, "")
+			}()
+
+			ctx := r.Context()
+			// Hello / Welcome handshake.
+			if _, _, err := conn.Read(ctx); err != nil {
+				srvErrCh <- err
+				return
+			}
+			if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"welcome","protocol":1,"feed":1,"heartbeatMs":35,"account":7,"runId":"run-1","cashDecimals":6,"xyzQuantum":"0.001"}`)); err != nil {
+				srvErrCh <- err
+				return
+			}
+
+			// Start server-side reader so coder/websocket processes Pong control frames
+			// and delivers the eventual NewOrder frame.
+			orderCh := make(chan []byte, 1)
+			readErrCh := make(chan error, 1)
+			go func() {
+				_, data, rerr := conn.Read(ctx)
+				if rerr != nil {
+					readErrCh <- rerr
+					return
+				}
+				orderCh <- data
+			}()
+
+			// Send >3 pings; close with HeartbeatTimeout if 3 consecutive pongs are missed.
+			missed := 0
+			for i := 0; i < requiredPings; i++ {
+				time.Sleep(pingInterval)
+				pCtx, pCancel := context.WithTimeout(ctx, 2*pingInterval)
+				err := conn.Ping(pCtx)
+				pCancel()
+				if err != nil {
+					missed++
+					if missed >= 3 {
+						_ = conn.Close(websocket.StatusGoingAway, "HeartbeatTimeout")
+						srvErrCh <- err
+						close(pingsDone)
+						return
+					}
+					continue
+				}
+				missed = 0
+				pongs.Add(1)
+			}
+			close(pingsDone)
+
+			select {
+			case data := <-orderCh:
+				var ord NewOrderReq
+				if err := json.Unmarshal(data, &ord); err != nil || ord.Type != "newOrder" || ord.ClOrdID != 2001 {
+					srvErrCh <- err
+					return
+				}
+				if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"orderAccepted","acctSeq":"1","seq":"1","index":0,"t":"10","session":9,"replayed":false,"orderId":"88","clOrdId":"2001","instrument":1,"side":"buy","cumQty":"0","cumCash":"0","leaves":"10","status":"new","reqRef":"1","reqSession":9,"limit":"10000"}`)); err != nil {
+					srvErrCh <- err
+					return
+				}
+				srvErrCh <- nil
+			case rerr := <-readErrCh:
+				srvErrCh <- rerr
+			case <-ctx.Done():
+				srvErrCh <- ctx.Err()
+			}
+		}))
+		defer srv.Close()
+
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		client, _, err := Dial(ctx, DialOptions{
+			URL:        wsURL,
+			Token:      "tok123",
+			HTTPClient: srv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("Dial failed: %v", err)
+		}
+		defer func() {
+			_ = client.Close()
+		}()
+
+		// Do not call ReadMessage until >3 ping intervals have completed.
+		select {
+		case <-pingsDone:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for server pings")
+		}
+
+		if got := pongs.Load(); got < requiredPings {
+			t.Fatalf("answered %d pongs, want %d", got, requiredPings)
+		}
+
+		// Session must still be open and accept a NewOrder.
+		if err := client.NewOrder(ctx, NewOrderReq{
+			ReqID:      1,
+			ClOrdID:    2001,
+			Instrument: 1,
+			Side:       types.SideBuy.WSString(),
+			Qty:        10,
+			OrdType:    types.OrdTypeLimit.WSString(),
+			Price:      types.Uint128FromUint64(10000),
+			Tif:        types.TifGTC.WSString(),
+		}); err != nil {
+			t.Fatalf("NewOrder after idle period failed: %v", err)
+		}
+
+		msg, err := client.ReadMessage(ctx)
+		if err != nil {
+			t.Fatalf("ReadMessage orderAccepted failed: %v", err)
+		}
+		acc, ok := msg.(*OrderAcceptedMsg)
+		if !ok || acc.OrderID != 88 || acc.ClOrdID != 2001 {
+			t.Fatalf("expected *OrderAcceptedMsg(88, 2001), got %#v", msg)
+		}
+
+		if err := <-srvErrCh; err != nil {
+			t.Fatalf("server error: %v", err)
+		}
+	})
+
+	t.Run("send_returns_error_after_server_closes", func(t *testing.T) {
+		serverClosed := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			ctx := r.Context()
+			if _, _, err := conn.Read(ctx); err != nil {
+				return
+			}
+			if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"welcome","protocol":1,"feed":1,"heartbeatMs":50,"account":7,"runId":"run-1","cashDecimals":6,"xyzQuantum":"0.001"}`)); err != nil {
+				return
+			}
+			_ = conn.Close(websocket.StatusGoingAway, "HeartbeatTimeout")
+			close(serverClosed)
+		}))
+		defer srv.Close()
+
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		client, _, err := Dial(ctx, DialOptions{
+			URL:        wsURL,
+			Token:      "tok123",
+			HTTPClient: srv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("Dial failed: %v", err)
+		}
+		defer func() {
+			_ = client.Close()
+		}()
+
+		<-serverClosed
+		// Wait for the background reader to observe the server close frame.
+		select {
+		case <-client.doneCh:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for background reader to detect server close")
+		}
+
+		err = client.NewOrder(ctx, NewOrderReq{
+			ReqID:      1,
+			ClOrdID:    3001,
+			Instrument: 1,
+			Side:       types.SideBuy.WSString(),
+			Qty:        10,
+			OrdType:    types.OrdTypeLimit.WSString(),
+			Price:      types.Uint128FromUint64(10000),
+			Tif:        types.TifGTC.WSString(),
+		})
+		if err == nil {
+			t.Fatal("expected NewOrder on server-closed connection to return an error, got nil")
+		}
+	})
 }
