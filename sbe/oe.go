@@ -235,7 +235,9 @@ type PlaceTrigger struct {
 	Price      types.Uint128
 	Tif        types.Tif
 	ReduceOnly bool
-	OCO        uint64
+	// OCO is a shared OCO group identifier across sibling trigger legs (0 if none).
+	// Manually cancelling one leg does not cancel the other leg.
+	OCO uint64
 }
 
 func (m *PlaceTrigger) OETemplateID() uint16 { return TemplatePlaceTrigger }
@@ -630,7 +632,9 @@ type TriggerAccepted struct {
 	Price      types.Uint128
 	Tif        types.Tif
 	ReduceOnly bool
-	OCO        uint64
+	// OCO is a shared OCO group identifier across sibling trigger legs (0 if none).
+	// Manually cancelling one leg does not cancel the other leg.
+	OCO uint64
 }
 
 func (m *TriggerAccepted) OETemplateID() uint16 { return TemplateTriggerAccepted }
