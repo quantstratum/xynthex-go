@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Go Reference](https://pkg.go.dev/badge/github.com/quantstratum/xynthex-go.svg)](https://pkg.go.dev/github.com/quantstratum/xynthex-go)
 [![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-go)](https://github.com/quantstratum/xynthex-go/releases)
-[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.60-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.60)
+[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.61-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.61)
 [![Go](https://img.shields.io/badge/go-1.27%2B-00ADD8.svg)](./go.mod)
 [![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-go.svg)](https://github.com/quantstratum/xynthex-go/stargazers)
 [![Issues](https://img.shields.io/github/issues/quantstratum/xynthex-go.svg)](https://github.com/quantstratum/xynthex-go/issues)
@@ -22,7 +22,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 | `xynthex-go` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
 |---|---|---|---|---|
-| `v0.7.x` | `1.2.60` | `1.2.60` (24 trading + 11 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
+| `v0.7.x` | `1.2.61` | `1.2.61` (24 trading + 11 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `v0.6.x` | `1.2.37` | `1.2.37` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `v0.5.x` | `1.2.20` | `1.2.20` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `v0.4.x` | `1.2.12` | `1.2.12` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
@@ -32,7 +32,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 ## Key Features
 
-- **Complete Coverage of Account Management and All Five TLS Gateways (Xynthex v1.2.60)**:
+- **Complete Coverage of Account Management and All Five TLS Gateways (Xynthex v1.2.61)**:
   - **Auth & API Keys (`auth`)**: Concurrency-safe HTTPS client for `/auth/*` covering guest onboarding (`CreateGuest`), session logout (`Logout`), account profile and preferences (`Me`, `UpdateAccount`), test-fund deposits (`Deposit` with exact `int64` quanta bounds validation), API key lifecycle (`ListAPIKeys`, `CreateAPIKey`, `RevokeAPIKey` with `allowSelf`), short-lived gateway tokens (`GatewayToken`), and one-call `BootstrapGuest` provisioning. Secrets (`Token`, `xynthex_session` cookie, Bearer API key) are redacted in `String()` and `GoString()`.
   - **REST (`rest`)**: Typed client for public endpoint discovery (`/auth/config`), venue status (including typed `HistoryStatus` with `AccountDropped`), OpenAPI 3.1.0 schema, run history (`Runs` via `GET /api/v1/runs`), instruments (with `RunID`), L2 books, trades, OHLCV candles, index series, marks, funding, account summary (`Account` via `GET /api/v1/account`, including `ClosedTotals` via `collateral.closed`, `PreviousRun`, and `SettledRow.AtRunStart`), open positions and option Greeks (`Positions` via `GET /api/v1/positions`, `Position` via `GET /api/v1/positions/{positionId}`), account equity, REST order entry (`GET`/`POST`/`PUT`/`DELETE /api/v1/orders`, `/api/v1/client-orders`, supporting either `Instrument` or `Symbol` on `NewOrderBody`), mass cancel, trigger placement/cancellation, fills (including `FillsQuery.ADL` and `FillsQuery.RunID` filtering), and session management.
   - **WebSocket (`ws`)**: Full-duplex JSON streaming for L2 snapshots/deltas, trades, reference feeds, definitions, account state (including per-position snapshots and `ClosedTotals` via `collateral.closed` in `collateral` and `accountSnapshot.collateral`), order entry (including `postOnly`, `reduceOnly`, and session takeover via `OpenSessionWithTakeover` / `types.WSCloseReasonTakenOver`), mass cancel (`massCancel`, `massCancelReport`, `massCancelRejected`), conditional triggers, and execution report replay.
@@ -121,7 +121,7 @@ Handshake responses across every gateway (`rest.RunAnswer`, `ws.WelcomeMsg`, `fi
 Requires **Go 1.27** or newer (matching [`go.mod`](./go.mod)):
 
 ```sh
-go get github.com/quantstratum/xynthex-go@v0.7.1
+go get github.com/quantstratum/xynthex-go@v0.7.2
 ```
 
 ## Google Sign-In vs. Guest Bootstrap
@@ -337,6 +337,8 @@ fmt.Printf("received ws message type=%s\n", msg.MessageType())
 
 ### 3. FIX 4.4 Order Entry (`fix`)
 
+Keeping a FIX 4.4 session alive is the application's responsibility. `fix.Client` does not run a background heartbeat loop; during idle periods, the caller must send a Heartbeat (`35=0`) via `client.Heartbeat(ctx, "")` within the negotiated `HeartBtInt` interval (seconds; defaults to `30` via `fix.LogonRequest.HeartBtInt` and returned in `ack.HeartBtInt`), and echo `TestReqID` via `client.Heartbeat(ctx, tr.TestReqID)` whenever a `*fix.TestRequestMessage` (`35=1`) arrives. Sending at half the negotiated interval keeps an idle session alive reliably.
+
 ```go
 client, err := fix.Dial(ctx, fix.DialOptions{AccountID: 7})
 if err != nil {
@@ -353,6 +355,28 @@ if err != nil {
 	log.Fatal(err)
 }
 fmt.Printf("FIX logged on: cashDecimals=%d xyzQuantum=%s\n", ack.CashDecimals, ack.XYZQuantum)
+
+// Keep the session alive during idle periods by sending heartbeats within HeartBtInt.
+hbCtx, stopHB := context.WithCancel(ctx)
+defer stopHB()
+go func() {
+	interval := time.Duration(ack.HeartBtInt) * time.Second
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	ticker := time.NewTicker(interval / 2)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-hbCtx.Done():
+			return
+		case <-ticker.C:
+			if err := client.Heartbeat(hbCtx, ""); err != nil {
+				return
+			}
+		}
+	}
+}()
 
 secID := uint32(1)
 if _, err := client.NewOrderSingle(ctx, fix.NewOrderSingleRequest{
@@ -372,7 +396,13 @@ msg, err := client.ReadMessage(ctx)
 if err != nil {
 	log.Fatal(err)
 }
+if tr, ok := msg.(*fix.TestRequestMessage); ok {
+	if err := client.Heartbeat(ctx, tr.TestReqID); err != nil {
+		log.Fatal(err)
+	}
+}
 fmt.Printf("received FIX MsgType=%s\n", msg.FIXMsgType())
+stopHB()
 _ = client.Logout(ctx, "done")
 ```
 
@@ -406,17 +436,42 @@ fmt.Printf("received SBE-MD template=%d\n", msg.MDTemplateID())
 
 ### 5. SBE Order Entry / FIXP (`sbe.OeClient`)
 
+Keeping an SBE Order Entry (FIXP) session alive is the application's responsibility. `sbe.OeClient` does not run a background keepalive loop; during idle periods, the caller must call `oe.SendHeartbeat(ctx)` within the negotiated `KeepaliveInterval` (milliseconds; defaults to `5000` via `sbe.OeDialOptions.KeepaliveInterval` and returned in `estAck.KeepaliveInterval`). `SendHeartbeat` sends FIXP `Sequence (8)` with the current `NextSeqNo` on an idempotent flow (the default) or `UnsequencedHeartbeat (10)` on an unsequenced flow. Sending at half the negotiated interval prevents the venue from terminating an idle session with a lapsed keepalive.
+
 ```go
 oe, estAck, err := sbe.DialOE(ctx, sbe.OeDialOptions{
-	Account: 7,
-	Token:   os.Getenv("XYNTHEX_TOKEN"),
-	Cod:     types.CodOn,
+	Account:           7,
+	Token:             os.Getenv("XYNTHEX_TOKEN"),
+	Cod:               types.CodOn,
+	KeepaliveInterval: 5000, // milliseconds
 })
 if err != nil {
 	log.Fatal(err)
 }
 defer oe.Close()
-fmt.Printf("FIXP established: nextSeqNo=%d\n", estAck.NextSeqNo)
+fmt.Printf("FIXP established: nextSeqNo=%d keepaliveMs=%d\n", estAck.NextSeqNo, estAck.KeepaliveInterval)
+
+// Keep the session alive during idle periods by sending heartbeats within KeepaliveInterval.
+hbCtx, stopHB := context.WithCancel(ctx)
+defer stopHB()
+go func() {
+	interval := time.Duration(estAck.KeepaliveInterval) * time.Millisecond
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	ticker := time.NewTicker(interval / 2)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-hbCtx.Done():
+			return
+		case <-ticker.C:
+			if err := oe.SendHeartbeat(hbCtx); err != nil {
+				return
+			}
+		}
+	}
+}()
 
 if err := oe.NewOrder(ctx, sbe.NewOrder{
 	ClOrdID:    1001,
@@ -441,6 +496,7 @@ case frame.App != nil:
 case frame.FIXP != nil:
 	fmt.Printf("received FIXP session template=%d\n", frame.FIXP.FIXPTemplateID())
 }
+stopHB()
 _ = oe.Terminate(ctx, 0, "done")
 ```
 
