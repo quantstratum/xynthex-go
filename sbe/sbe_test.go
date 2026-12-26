@@ -443,8 +443,24 @@ func TestMdClientAndOeClientLoopback(t *testing.T) {
 			TriggersCancelled: 1,
 		}).Encode()
 		f, _ = EncodeSOFH(mcr)
-		_, err = oeServerConn.Write(f)
-		oeErrCh <- err
+		if _, err := oeServerConn.Write(f); err != nil {
+			oeErrCh <- err
+			return
+		}
+		// Read the keepalive: Sequence on the default idempotent flow
+		p, err = ReadSOFH(oeServerConn)
+		if err != nil {
+			oeErrCh <- err
+			return
+		}
+		hbMsg, err := DecodeFIXP(p)
+		if err != nil {
+			oeErrCh <- err
+			return
+		}
+		if seq, ok := hbMsg.(*FIXPSequence); !ok || seq.NextSeqNo != 3 {
+			oeErrCh <- errors.New("expected Sequence(3) as the heartbeat")
+		}
 	}()
 
 	oeClient, estAck, err := NewOeClientFromConn(ctx, oeClientConn, OeDialOptions{
@@ -496,6 +512,9 @@ func TestMdClientAndOeClientLoopback(t *testing.T) {
 	mcr, ok := fr.App.(*MassCancelReport)
 	if !ok || mcr.Orders != 3 || mcr.TriggersCancelled != 1 || mcr.Outcome != types.MassCancelOutcomeApplied {
 		t.Fatalf("expected *MassCancelReport(3, 1), got %#v", fr.App)
+	}
+	if err := oeClient.SendHeartbeat(ctx); err != nil {
+		t.Fatalf("SendHeartbeat: %v", err)
 	}
 	if err := <-oeErrCh; err != nil {
 		t.Fatalf("oe server error: %v", err)

@@ -160,6 +160,8 @@ type OeClient struct {
 	conn        net.Conn
 	sessionID   [16]byte
 	sessionInfo *SessionInfo
+	flow        uint8
+	nextSeqNo   uint64 // guarded by writeMu
 	writeMu     sync.Mutex
 	readMu      sync.Mutex
 }
@@ -212,6 +214,8 @@ func NewOeClientFromConn(ctx context.Context, conn net.Conn, opts OeDialOptions)
 	c := &OeClient{
 		conn:      conn,
 		sessionID: sid,
+		flow:      flow,
+		nextSeqNo: 1,
 	}
 
 	// 1. FIXP Negotiate
@@ -290,6 +294,25 @@ func (c *OeClient) writePayload(ctx context.Context, payload []byte) error {
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	return c.writeFrameLocked(ctx, frame)
+}
+
+// writeApp writes an application message and counts it in the FIXP sequence.
+func (c *OeClient) writeApp(ctx context.Context, payload []byte) error {
+	frame, err := EncodeSOFH(payload)
+	if err != nil {
+		return err
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if err := c.writeFrameLocked(ctx, frame); err != nil {
+		return err
+	}
+	c.nextSeqNo++
+	return nil
+}
+
+func (c *OeClient) writeFrameLocked(ctx context.Context, frame []byte) error {
 	if err := applyWriteDeadline(c.conn, ctx); err != nil {
 		return err
 	}
@@ -299,13 +322,20 @@ func (c *OeClient) writePayload(ctx context.Context, payload []byte) error {
 	return nil
 }
 
+// NextSeqNo returns the FIXP sequence number of the next application message.
+func (c *OeClient) NextSeqNo() uint64 {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return c.nextSeqNo
+}
+
 // NewOrder sends NewOrder (101).
 func (c *OeClient) NewOrder(ctx context.Context, req NewOrder) error {
 	payload, err := req.Encode()
 	if err != nil {
 		return err
 	}
-	return c.writePayload(ctx, payload)
+	return c.writeApp(ctx, payload)
 }
 
 // CancelOrder sends CancelOrder (102).
@@ -314,7 +344,7 @@ func (c *OeClient) CancelOrder(ctx context.Context, req CancelOrder) error {
 	if err != nil {
 		return err
 	}
-	return c.writePayload(ctx, payload)
+	return c.writeApp(ctx, payload)
 }
 
 // ReplaceOrder sends ReplaceOrder (103).
@@ -323,7 +353,7 @@ func (c *OeClient) ReplaceOrder(ctx context.Context, req ReplaceOrder) error {
 	if err != nil {
 		return err
 	}
-	return c.writePayload(ctx, payload)
+	return c.writeApp(ctx, payload)
 }
 
 // ReportReplayRequest sends ReportReplayRequest (104).
@@ -332,7 +362,7 @@ func (c *OeClient) ReportReplayRequest(ctx context.Context, from uint64) error {
 	if err != nil {
 		return err
 	}
-	return c.writePayload(ctx, payload)
+	return c.writeApp(ctx, payload)
 }
 
 // PlaceTrigger sends PlaceTrigger (105).
@@ -341,7 +371,7 @@ func (c *OeClient) PlaceTrigger(ctx context.Context, req PlaceTrigger) error {
 	if err != nil {
 		return err
 	}
-	return c.writePayload(ctx, payload)
+	return c.writeApp(ctx, payload)
 }
 
 // CancelTrigger sends CancelTrigger (106).
@@ -350,7 +380,7 @@ func (c *OeClient) CancelTrigger(ctx context.Context, clOrdID uint64) error {
 	if err != nil {
 		return err
 	}
-	return c.writePayload(ctx, payload)
+	return c.writeApp(ctx, payload)
 }
 
 // MassCancel sends MassCancel (107).
@@ -359,16 +389,32 @@ func (c *OeClient) MassCancel(ctx context.Context, req MassCancel) error {
 	if err != nil {
 		return err
 	}
-	return c.writePayload(ctx, payload)
+	return c.writeApp(ctx, payload)
 }
 
-// SendHeartbeat sends FIXP UnsequencedHeartbeat (10).
+// SendHeartbeat keeps the session alive while it sends nothing else: FIXP
+// Sequence (8) with the next sequence number on an idempotent flow (the
+// default), UnsequencedHeartbeat (10) on an unsequenced one. The venue ends a
+// sequenced session that sends the unsequenced heartbeat.
 func (c *OeClient) SendHeartbeat(ctx context.Context) error {
-	payload, err := (&FIXPUnsequencedHeartbeat{}).Encode()
+	if c.flow == FIXPFlowUnsequenced {
+		payload, err := (&FIXPUnsequencedHeartbeat{}).Encode()
+		if err != nil {
+			return err
+		}
+		return c.writePayload(ctx, payload)
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	payload, err := (&FIXPSequence{NextSeqNo: c.nextSeqNo}).Encode()
 	if err != nil {
 		return err
 	}
-	return c.writePayload(ctx, payload)
+	frame, err := EncodeSOFH(payload)
+	if err != nil {
+		return err
+	}
+	return c.writeFrameLocked(ctx, frame)
 }
 
 // SendSequence sends FIXP Sequence (8) with the next sequence number.
