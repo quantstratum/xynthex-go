@@ -124,7 +124,7 @@ Handshake responses across every gateway (`rest.RunAnswer`, `ws.WelcomeMsg`, `fi
 Requires **Go 1.27** or newer (matching [`go.mod`](./go.mod)):
 
 ```sh
-go get github.com/quantstratum/xynthex-go@v0.8.7
+go get github.com/quantstratum/xynthex-go@v0.8.8
 ```
 
 ## Google Sign-In vs. Guest Bootstrap
@@ -388,11 +388,17 @@ func main() {
 
 The venue closes a WebSocket connection with `HeartbeatTimeout` if it receives no `Pong` within three heartbeat intervals as announced by the server (`3 * welcome.heartbeatMs`, exposed in Go as `welcome.HeartbeatMs`; about 3 seconds with the current venue, because the venue announces 1,000 ms even when the client expects 5,000 or 30,000 ms). `ws.Client` runs a background reader goroutine after `Dial` completes so `Ping` frames are answered automatically and incoming frames are buffered in a bounded queue (configured via `ws.DialOptions.ReadQueueCapacity`, defaulting to `ws.DefaultReadQueueCapacity` = `4096`). If the application reads more slowly than messages arrive and the queue fills up, the client clears the unread queue to keep memory bounded, closes the connection, and returns `ws.ErrSlowConsumer` on the next `ReadMessage` and on every later send. Applications subscribed to market data must read continuously to avoid hitting this limit. To detect silent network cuts where the TCP socket stays open without carrying data, `ws.Client` also enforces a liveness limit of three intervals as announced by the server (`3 * welcome.heartbeatMs`, about 3 seconds with the current venue because it announces 1,000 ms; falling back to `15s` only if `welcome.HeartbeatMs` is `0`): if no frame or `Ping`/`Pong` response arrives within that window, the client closes the connection and returns `ws.ErrHeartbeatTimeout` from `ReadMessage` and every subsequent send. If the venue closes the connection, subsequent sends return an error immediately. Always call `client.Close()` when finished to stop the background reader.
 
+If the server refuses the initial `hello` frame (for example, when an API key is invalid or expired), `ws.Dial` returns a `*ws.HelloRejectedError` whose `Reason` field carries the server's exact rejection string (such as `"NotAuthorized"` or `"NotAuthorized:expired"`). Use `errors.As(err, &rejected)` to distinguish a refused key from network or dial failures and inspect `rejected.Reason`.
+
 ```go
 client, welcome, err := ws.Dial(ctx, ws.DialOptions{
 	Token: os.Getenv("XYNTHEX_TOKEN"),
 })
 if err != nil {
+	var rejected *ws.HelloRejectedError
+	if errors.As(err, &rejected) {
+		log.Fatalf("ws hello rejected: reason=%s", rejected.Reason)
+	}
 	log.Fatal(err)
 }
 defer client.Close()
