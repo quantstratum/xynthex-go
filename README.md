@@ -50,7 +50,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 - **`context.Context` Everywhere**:
   - Every network dial, handshake, HTTP request, and framed read/write honors `context.Context` cancellation and deadlines.
 - **Unified S1 Reason Codes (`0..34`) & Cancel Reasons (`0..12`)**:
-  - Consistent rejection taxonomy across REST (`*types.APIError`, including optional `Param` and `Detail` fields), WebSocket (`ErrorMsg` / reject frames), FIX 4.4, SBE-MD (`MdLogonReject`, `SubscribeReject`), and SBE-OE (`OrderRejected`, `CancelRejected`, `ReplaceRejected`, `EdgeReject`, `TriggerRejected`, `MassCancelReport`) via `types.ReasonCode` and `types.ParseReasonCode`, including `PostOnlyWouldCross (32)`, `ReduceOnlyWouldIncrease (33)`, and `ReasonUnknownPosition (34)`, plus `CancelReason` values `CancelReasonExpired (11)` and `CancelReasonPriceBand (12)`.
+  - Consistent rejection taxonomy across REST (`*types.APIError`, including optional `Param`, `Detail`, `Text`, and `SubCode` fields), WebSocket (`ErrorMsg` / reject frames), FIX 4.4, SBE-MD (`MdLogonReject`, `SubscribeReject`), and SBE-OE (`OrderRejected`, `CancelRejected`, `ReplaceRejected`, `EdgeReject`, `TriggerRejected`, `MassCancelReport`) via `types.ReasonCode` and `types.ParseReasonCode`, including `PostOnlyWouldCross (32)`, `ReduceOnlyWouldIncrease (33)`, and `ReasonUnknownPosition (34)`, plus `CancelReason` values `CancelReasonExpired (11)` and `CancelReasonPriceBand (12)`.
 - **Race-Tested and Concurrency-Safe**:
   - Guarded read/write paths on stateful session clients, verified under `go test -race -count=1 ./...` on both Linux and macOS CI.
 
@@ -124,7 +124,7 @@ Handshake responses across every gateway (`rest.RunAnswer`, `ws.WelcomeMsg`, `fi
 Requires **Go 1.27** or newer (matching [`go.mod`](./go.mod)):
 
 ```sh
-go get github.com/quantstratum/xynthex-go@v0.8.6
+go get github.com/quantstratum/xynthex-go@v0.8.7
 ```
 
 ## Google Sign-In vs. Guest Bootstrap

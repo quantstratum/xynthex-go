@@ -80,10 +80,16 @@ func NewClient(opts ...Option) *Client {
 	return c
 }
 
+type apiErrorReport struct {
+	Text    string `json:"text,omitempty"`
+	SubCode *int   `json:"subCode,omitempty"`
+}
+
 type apiErrorBody struct {
-	Reason string `json:"reason"`
-	Param  string `json:"param,omitempty"`
-	Detail string `json:"detail,omitempty"`
+	Reason  string           `json:"reason"`
+	Param   string           `json:"param,omitempty"`
+	Detail  string           `json:"detail,omitempty"`
+	Reports []apiErrorReport `json:"reports,omitempty"`
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, query url.Values, auth bool, reqBody any, out any) error {
@@ -129,13 +135,18 @@ func (c *Client) doJSON(ctx context.Context, method, path string, query url.Valu
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var eb apiErrorBody
 		_ = json.Unmarshal(body, &eb)
-		return &types.APIError{
+		apiErr := &types.APIError{
 			StatusCode: resp.StatusCode,
 			Reason:     eb.Reason,
 			Param:      eb.Param,
 			Detail:     eb.Detail,
 			Body:       string(body),
 		}
+		if len(eb.Reports) > 0 {
+			apiErr.Text = eb.Reports[0].Text
+			apiErr.SubCode = eb.Reports[0].SubCode
+		}
+		return apiErr
 	}
 
 	if out == nil {

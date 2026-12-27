@@ -190,6 +190,16 @@ func TestReasonCodes(t *testing.T) {
 	if got := apiErr.Error(); got != "xynthex api error (status 404): UnknownPosition (param=positionId): position not found" {
 		t.Fatalf("unexpected APIError.Error(): %q", got)
 	}
+	subCode := 13
+	refusedErr := &APIError{
+		StatusCode: 422,
+		Reason:     "BookRefused",
+		Text:       "InsufficientLiquidity",
+		SubCode:    &subCode,
+	}
+	if got := refusedErr.Error(); got != "xynthex api error (status 422): BookRefused (InsufficientLiquidity)" {
+		t.Fatalf("unexpected refused APIError.Error(): %q", got)
+	}
 }
 
 func TestV114Enums(t *testing.T) {

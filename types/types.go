@@ -844,6 +844,8 @@ type APIError struct {
 	Reason     string
 	Param      string
 	Detail     string
+	Text       string
+	SubCode    *int
 	Body       string
 }
 
@@ -851,6 +853,9 @@ type APIError struct {
 func (e *APIError) Error() string {
 	if e.Reason != "" {
 		msg := fmt.Sprintf("xynthex api error (status %d): %s", e.StatusCode, e.Reason)
+		if e.Text != "" {
+			msg += fmt.Sprintf(" (%s)", e.Text)
+		}
 		if e.Param != "" {
 			msg += fmt.Sprintf(" (param=%s)", e.Param)
 		}

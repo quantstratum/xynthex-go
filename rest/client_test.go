@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/quantstratum/xynthex-go/types"
@@ -1026,6 +1027,107 @@ func TestRESTAllResponsesStrictContract(t *testing.T) {
 			decodeStrict(t, tc.raw, target)
 			if tc.chk != nil {
 				tc.chk(t, target)
+			}
+		})
+	}
+}
+
+func TestAPIErrorBookRefusedReports(t *testing.T) {
+	intPtr := func(v int) *int { return &v }
+	cases := []struct {
+		name        string
+		statusCode  int
+		body        string
+		wantReason  string
+		wantText    string
+		wantSubCode *int
+		wantErr     string
+	}{
+		{
+			name:        "BookRefusedInsufficientLiquidity",
+			statusCode:  http.StatusUnprocessableEntity,
+			body:        `{"outcome":"rejected","reason":"BookRefused","reports":[{"type":"orderRejected","reason":"BookRefused","subCode":13,"text":"InsufficientLiquidity"}]}`,
+			wantReason:  "BookRefused",
+			wantText:    "InsufficientLiquidity",
+			wantSubCode: intPtr(13),
+			wantErr:     "xynthex api error (status 422): BookRefused (InsufficientLiquidity)",
+		},
+		{
+			name:        "BookRefusedSelfTradePrevention",
+			statusCode:  http.StatusUnprocessableEntity,
+			body:        `{"outcome":"rejected","reason":"BookRefused","reports":[{"type":"orderRejected","reason":"BookRefused","subCode":14,"text":"SelfTradePrevention"}]}`,
+			wantReason:  "BookRefused",
+			wantText:    "SelfTradePrevention",
+			wantSubCode: intPtr(14),
+			wantErr:     "xynthex api error (status 422): BookRefused (SelfTradePrevention)",
+		},
+		{
+			name:        "BookRefusedZeroSubCode",
+			statusCode:  http.StatusUnprocessableEntity,
+			body:        `{"outcome":"rejected","reason":"BookRefused","reports":[{"type":"orderRejected","reason":"BookRefused","subCode":0,"text":"PostOnly"}]}`,
+			wantReason:  "BookRefused",
+			wantText:    "PostOnly",
+			wantSubCode: intPtr(0),
+			wantErr:     "xynthex api error (status 422): BookRefused (PostOnly)",
+		},
+		{
+			name:        "ErrorWithoutReports",
+			statusCode:  http.StatusUnprocessableEntity,
+			body:        `{"outcome":"rejected","reason":"InvalidPrice","param":"price","detail":"zero tick"}`,
+			wantReason:  "InvalidPrice",
+			wantText:    "",
+			wantSubCode: nil,
+			wantErr:     "xynthex api error (status 422): InvalidPrice (param=price): zero tick",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.statusCode)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			c := NewClient(WithBaseURL(srv.URL), WithToken("test-token"))
+			px := types.Uint128FromUint64(10000)
+			_, err := c.PlaceOrder(context.Background(), NewOrderBody{
+				ClOrdID: 1,
+				Symbol:  "XYZ-PERP",
+				Side:    types.SideBuy.WSString(),
+				Qty:     1,
+				OrdType: types.OrdTypeLimit.WSString(),
+				Price:   &px,
+				Tif:     types.TifIOC.WSString(),
+			})
+			var apiErr *types.APIError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("expected *types.APIError, got %T: %v", err, err)
+			}
+			if apiErr.StatusCode != tc.statusCode {
+				t.Fatalf("StatusCode = %d, want %d", apiErr.StatusCode, tc.statusCode)
+			}
+			if apiErr.Reason != tc.wantReason {
+				t.Fatalf("Reason = %q, want %q", apiErr.Reason, tc.wantReason)
+			}
+			if apiErr.Text != tc.wantText {
+				t.Fatalf("Text = %q, want %q", apiErr.Text, tc.wantText)
+			}
+			if tc.wantSubCode == nil {
+				if apiErr.SubCode != nil {
+					t.Fatalf("SubCode = %d, want nil", *apiErr.SubCode)
+				}
+			} else {
+				if apiErr.SubCode == nil || *apiErr.SubCode != *tc.wantSubCode {
+					t.Fatalf("SubCode = %v, want %d", apiErr.SubCode, *tc.wantSubCode)
+				}
+			}
+			if apiErr.Error() != tc.wantErr {
+				t.Fatalf("Error() = %q, want %q", apiErr.Error(), tc.wantErr)
+			}
+			if tc.wantText != "" && !strings.Contains(apiErr.Error(), tc.wantText) {
+				t.Fatalf("Error() = %q does not contain %q", apiErr.Error(), tc.wantText)
 			}
 		})
 	}
