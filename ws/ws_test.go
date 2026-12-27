@@ -1402,3 +1402,98 @@ func TestWSSilentCutDetection(t *testing.T) {
 		}
 	})
 }
+
+func TestWSHelloRejectedError(t *testing.T) {
+	cases := []struct {
+		name       string
+		reason     string
+		wantErrStr string
+	}{
+		{
+			name:       "not_authorized",
+			reason:     "NotAuthorized",
+			wantErrStr: "ws hello rejected: NotAuthorized",
+		},
+		{
+			name:       "not_authorized_expired",
+			reason:     "NotAuthorized:expired",
+			wantErrStr: "ws hello rejected: NotAuthorized:expired",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer func() {
+					_ = conn.Close(websocket.StatusNormalClosure, "")
+				}()
+
+				ctx := r.Context()
+				if _, _, err := conn.Read(ctx); err != nil {
+					return
+				}
+				payload, err := json.Marshal(ErrorMsg{
+					Type:   "error",
+					Reason: tc.reason,
+				})
+				if err != nil {
+					return
+				}
+				_ = conn.Write(ctx, websocket.MessageText, payload)
+			}))
+			defer srv.Close()
+
+			wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			_, _, err := Dial(ctx, DialOptions{
+				URL:        wsURL,
+				Token:      "bad-token",
+				HTTPClient: srv.Client(),
+			})
+			if err == nil {
+				t.Fatalf("expected Dial to fail with HelloRejectedError, got nil")
+			}
+
+			var rejected *HelloRejectedError
+			if !errors.As(err, &rejected) {
+				t.Fatalf("expected errors.As(err, &rejected) to be true, got false (err=%T: %v)", err, err)
+			}
+			if rejected.Reason != tc.reason {
+				t.Fatalf("rejected.Reason = %q, want %q", rejected.Reason, tc.reason)
+			}
+			if err.Error() != tc.wantErrStr {
+				t.Fatalf("err.Error() = %q, want %q", err.Error(), tc.wantErrStr)
+			}
+		})
+	}
+
+	t.Run("network_failure_is_not_hello_rejected_error", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+		httpClient := srv.Client()
+		srv.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		_, _, err := Dial(ctx, DialOptions{
+			URL:        wsURL,
+			Token:      "tok123",
+			HTTPClient: httpClient,
+		})
+		if err == nil {
+			t.Fatal("expected Dial to closed local port to return an error, got nil")
+		}
+
+		var rejected *HelloRejectedError
+		if errors.As(err, &rejected) {
+			t.Fatalf("expected errors.As(err, &rejected) to be false for network failure, got true (%+v)", rejected)
+		}
+	})
+}

@@ -35,6 +35,17 @@ var ErrSlowConsumer = errors.New("ws: slow consumer: unread message queue full")
 // (3 * welcome.HeartbeatMs, defaulting to 15s).
 var ErrHeartbeatTimeout = errors.New("ws: heartbeat timeout")
 
+// HelloRejectedError is returned by Dial when the server refuses the initial
+// hello handshake with an error frame.
+type HelloRejectedError struct {
+	Reason string
+}
+
+// Error implements the error interface.
+func (e *HelloRejectedError) Error() string {
+	return fmt.Sprintf("ws hello rejected: %s", e.Reason)
+}
+
 type readItem struct {
 	msg ServerMessage
 	err error
@@ -129,7 +140,7 @@ func Dial(ctx context.Context, opts DialOptions) (*Client, *WelcomeMsg, error) {
 		return c, m, nil
 	case *ErrorMsg:
 		_ = conn.Close(websocket.StatusNormalClosure, "rejected")
-		return nil, nil, fmt.Errorf("ws hello rejected: %s", m.Reason)
+		return nil, nil, &HelloRejectedError{Reason: m.Reason}
 	default:
 		_ = conn.Close(websocket.StatusProtocolError, "unexpected frame")
 		return nil, nil, fmt.Errorf("ws expected welcome, got %q", msg.MessageType())
