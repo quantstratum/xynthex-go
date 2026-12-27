@@ -35,7 +35,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 ## Key Features
 
 - **Complete Coverage of Account Management and All Five TLS Gateways (Xynthex v1.2.76)**:
-  - **Composite Trading Actions (`trading`)**: Pure exact-integer planners (`PlanClosePosition`, `PlanCloseAll`, `BuildTpSlTickets`) plus `RestTrader` and `WsTrader` orchestrators with full hedge-mode `PositionSide` propagation and `(instrument, positionSide)` leg keying (`PositionKey`).
+  - **Composite Trading Actions (`trading`)**: Pure exact-integer planners (`PlanClosePosition`, `PlanCloseInstrument`, `PlanCloseAll`, `BuildTpSlTickets`) plus `RestTrader` and `WsTrader` orchestrators with full hedge-mode `PositionSide` propagation and `(instrument, positionSide)` leg keying (`PositionKey`).
   - **Auth & API Keys (`auth`)**: Concurrency-safe HTTPS client for `/auth/*` covering guest onboarding (`CreateGuest`), session logout (`Logout`), account profile and preferences (`Me`, `UpdateAccount`), test-fund deposits (`Deposit` with exact `int64` quanta bounds validation), API key lifecycle (`ListAPIKeys`, `CreateAPIKey`, `RevokeAPIKey` with `allowSelf`), short-lived gateway tokens (`GatewayToken`), and one-call `BootstrapGuest` provisioning. Secrets (`Token`, `xynthex_session` cookie, Bearer API key) are redacted in `String()` and `GoString()`.
   - **REST (`rest`)**: Typed client for public endpoint discovery (`/auth/config`), venue status (including typed `HistoryStatus` with `AccountDropped`), OpenAPI 3.1.0 schema, run history (`Runs` via `GET /api/v1/runs`), instruments (with `RunID`), L2 books, trades, OHLCV candles, index series, marks, funding, account summary (`Account` via `GET /api/v1/account`, including `PositionMode`, `ClosedTotals` via `collateral.closed`, `PreviousRun`, and `SettledRow.AtRunStart`), hedge-mode switching (`GetPositionMode`, `SetPositionMode` via `GET`/`PUT /api/v1/account/position-mode`), open positions and option Greeks (`Positions` via `GET /api/v1/positions`, `Position` via `GET /api/v1/positions/{positionId}`), account equity, REST order entry (`GET`/`POST`/`PUT`/`DELETE /api/v1/orders`, `/api/v1/client-orders`, supporting `Instrument` or `Symbol` and `PositionSide`), mass cancel, trigger placement/cancellation, fills (including `FillsQuery.ADL` and `FillsQuery.RunID` filtering), and session management.
   - **WebSocket (`ws`)**: Full-duplex JSON streaming for L2 snapshots/deltas, trades, reference feeds, definitions, account state (including `accountSnapshot.positionMode`, `setPositionMode`, `positionModeChanged`, `positionModeRejected`, per-leg positions, and `ClosedTotals`), order entry (including `postOnly`, `reduceOnly`, `positionSide`, and session takeover via `OpenSessionWithTakeover` / `types.WSCloseReasonTakenOver`), mass cancel (`massCancel`, `massCancelReport`, `massCancelRejected`), conditional triggers, and execution report replay.
@@ -125,7 +125,7 @@ Handshake responses across every gateway (`rest.RunAnswer`, `ws.WelcomeMsg`, `fi
 Requires **Go 1.27** or newer (matching [`go.mod`](./go.mod)):
 
 ```sh
-go get github.com/quantstratum/xynthex-go@v0.9.0
+go get github.com/quantstratum/xynthex-go@v0.9.1
 ```
 
 ## Google Sign-In vs. Guest Bootstrap
@@ -155,7 +155,7 @@ go get github.com/quantstratum/xynthex-go@v0.9.0
 | Plan single position close (dust allowed, spot excluded, oversize skip/split) | Pure planner | `trading.PlanClosePosition(pos, meta, splitOversize)` |
 | Plan close all positions (optional instrument filter) | Pure planner | `trading.PlanCloseAll(positions, instruments, opts)` |
 | Build TP/SL trigger tickets (long/short operator mapping) | Pure planner | `trading.BuildTpSlTickets(req)` |
-| Close single position at market (`reduceOnly`) | `POST /api/v1/orders` or WS `newOrder` | `trading.RestTrader.ClosePosition`, `trading.WsTrader.ClosePosition` |
+| Close single position at market (`reduceOnly`) | `POST /api/v1/orders` or WS `newOrder` | `trading.RestTrader.ClosePosition`, `trading.WsTrader.ClosePosition`, `trading.WsTrader.CloseInstrumentPosition` |
 | Close all open positions at market (`reduceOnly`) | `POST /api/v1/orders` or WS `newOrder` | `trading.RestTrader.CloseAllPositions`, `trading.WsTrader.CloseAllPositions` |
 | Cancel all account orders across sessions | `DELETE /api/v1/orders` + `/{orderId}` or WS `massCancel` + `cancelOrder` | `trading.RestTrader.CancelAllOrders`, `trading.WsTrader.CancelAllOrders` |
 | Place TP/SL triggers (1 leg or 2-leg OCO with rollback) | `POST`/`DELETE /api/v1/triggers` or WS `placeTrigger`/`cancelTrigger` | `trading.RestTrader.PlaceTpSl`, `trading.WsTrader.PlaceTpSl` |
@@ -199,6 +199,8 @@ if err != nil {
 }
 fmt.Printf("hedge order outcome=%s status=%s\n", ans.Outcome, ans.Status)
 ```
+
+When closing a single instrument in hedge mode with `trading.RestTrader.ClosePosition` or `trading.WsTrader.CloseInstrumentPosition` (backed by `trading.PlanCloseInstrument`): if both `long` and `short` legs are open and `CloseOptions.PositionSide` is empty, the call returns an error wrapping `trading.ErrAmbiguousPositionSide` naming the instrument and asking for `position_side`, and sends no order. When only one leg is open (or in one-way mode), omitting `PositionSide` closes that leg. `CloseAllPositions` continues to close all open legs on purpose.
 
 ## Quick Start
 

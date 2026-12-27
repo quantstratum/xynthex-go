@@ -275,11 +275,53 @@ func (t *WsTrader) submitCloseTickets(ctx context.Context, tickets []CloseOrderT
 // ClosePosition plans and submits reduce-only market close order(s) for a
 // single position over WebSocket (sending price "0" and tif "ioc"), awaiting
 // each order's acceptance or rejection.
+//
+// Because ClosePosition operates on a single Position value, use
+// CloseInstrumentPosition when selecting from a slice of account positions in
+// hedge mode so ambiguous dual-leg closes return ErrAmbiguousPositionSide
+// instead of closing both legs. If opts.PositionSide is set and does not match
+// pos.PositionSide, ClosePosition skips the position as flat and sends no order.
 func (t *WsTrader) ClosePosition(ctx context.Context, pos Position, meta *InstrumentMeta, opts CloseOptions) (*ClosePositionResult, error) {
 	if err := t.checkClient(); err != nil {
 		return nil, err
 	}
-	tickets, skipped := PlanClosePosition(pos, meta, opts.SplitOversize)
+	tickets, skipped, err := PlanCloseInstrument(pos.Instrument, []Position{pos}, meta, opts)
+	if err != nil {
+		return nil, err
+	}
+	if skipped != nil {
+		return &ClosePositionResult{Skipped: skipped}, nil
+	}
+
+	t.opMu.Lock()
+	defer t.opMu.Unlock()
+
+	sent, failures := t.submitCloseTickets(ctx, tickets)
+	return &ClosePositionResult{
+		Sent:     sent,
+		Failures: failures,
+	}, nil
+}
+
+// CloseInstrumentPosition selects the single open position for instrumentID
+// from positions, plans reduce-only market close order(s), and submits them
+// over WebSocket (sending price "0" and tif "ioc"), awaiting each order's
+// acceptance or rejection.
+//
+// In hedge mode, if more than one open leg exists for instrumentID and
+// opts.PositionSide is empty, CloseInstrumentPosition returns an error wrapping
+// ErrAmbiguousPositionSide naming the instrument and asking for position_side,
+// and sends no order. When only one leg is open (or in one-way mode), calling
+// without opts.PositionSide closes that leg. To close all open legs on purpose,
+// use CloseAllPositions.
+func (t *WsTrader) CloseInstrumentPosition(ctx context.Context, instrumentID uint32, positions []Position, meta *InstrumentMeta, opts CloseOptions) (*ClosePositionResult, error) {
+	if err := t.checkClient(); err != nil {
+		return nil, err
+	}
+	tickets, skipped, err := PlanCloseInstrument(instrumentID, positions, meta, opts)
+	if err != nil {
+		return nil, err
+	}
 	if skipped != nil {
 		return &ClosePositionResult{Skipped: skipped}, nil
 	}
