@@ -205,30 +205,30 @@ func TestSBEOEAllTemplatesRoundTripAndBlockLengths(t *testing.T) {
 		wantBlk  uint16
 	}{
 		{"Credentials", &Credentials{Account: 7, Cod: types.CodOn, Secret: "api-key"}, 100, 5},
-		{"NewOrder", &NewOrder{ClOrdID: 1001, Instrument: 1, Side: types.SideBuy, Qty: 10, OrdType: types.OrdTypeLimit, Price: types.Uint128FromUint64(10000), Tif: types.TifGTC, ExecInst: types.ExecInstPostOnly | types.ExecInstReduceOnly}, 101, 40},
+		{"NewOrder", &NewOrder{ClOrdID: 1001, Instrument: 1, Side: types.SideBuy, Qty: 10, OrdType: types.OrdTypeLimit, Price: types.Uint128FromUint64(10000), Tif: types.TifGTC, ExecInst: types.ExecInstPostOnly | types.ExecInstReduceOnly | types.ExecInstLongLeg}, 101, 40},
 		{"CancelOrder", &CancelOrder{By: types.CancelByOrderID, OrderID: 100, ClOrdID: 0}, 102, 17},
 		{"ReplaceOrder", &ReplaceOrder{By: types.CancelByClOrdID, OrderID: 0, ClOrdID: 1001, Price: types.Uint128FromUint64(10050), Qty: 15}, 103, 41},
 		{"ReportReplayRequest", &ReportReplayRequest{From: 1}, 104, 8},
-		{"PlaceTrigger", &PlaceTrigger{ClOrdID: 2001, Instrument: 1, Side: types.SideSell, Qty: 5, Source: types.TriggerSourceMark, Op: types.TriggerOpAtOrBelow, Level: types.Uint128FromUint64(9900), OrdType: types.OrdTypeMarket, Price: types.Uint128{}, Tif: types.TifIOC, ReduceOnly: true, OCO: 0}, 105, 66},
+		{"PlaceTrigger", &PlaceTrigger{ClOrdID: 2001, Instrument: 1, Side: types.SideSell, Qty: 5, Source: types.TriggerSourceMark, Op: types.TriggerOpAtOrBelow, Level: types.Uint128FromUint64(9900), OrdType: types.OrdTypeMarket, Price: types.Uint128{}, Tif: types.TifIOC, ReduceOnly: true, OCO: 0, PositionSide: types.PositionSideLong}, 105, 67},
 		{"CancelTrigger", &CancelTrigger{ClOrdID: 2001}, 106, 8},
 		{"MassCancel", &MassCancel{Scope: types.MassCancelScopeInstrument, Instrument: 1, Side: types.MassCancelSideBuy, Triggers: true}, 107, 7},
 		{"SessionInfo", &SessionInfo{Session: 5, Account: 7, Cod: types.CodOn, CashDecimals: 6, XYZQuantum: dec001}, 110, 30},
-		{"OrderAccepted", &OrderAccepted{OrderHeader: ord, ReqRef: 1, ReqSession: 5, Limit: types.Uint128FromUint64(10000)}, 111, 115},
-		{"OrderRejected", &OrderRejected{OrderHeader: ord, ReqRef: 2, ReqSession: 5, Reason: types.ReasonInsufficientCollateral, SubCode: 3, Text: "margin"}, 112, 103},
-		{"Fill", &Fill{OrderHeader: ord, TradeID: 77, Liquidity: 1, Price: types.Uint128FromUint64(10000), Qty: 5, Fee: types.Int128FromInt64(250)}, 113, 136},
-		{"OrderDone", &OrderDone{OrderHeader: ord, Terminal: 1, CancelReason: uint8(types.CancelReasonReduceOnly)}, 114, 89},
-		{"OrderReplaced", &OrderReplaced{OrderHeader: ord, ReqRef: 3, ReqSession: 5, Price: types.Uint128FromUint64(10050), Qty: 15}, 115, 123},
-		{"ReplaceRejected", &ReplaceRejected{OrderHeader: ord, ReqRef: 4, ReqSession: 5, Reason: types.ReasonPriceBand, SubCode: 0}, 116, 103},
-		{"CancelRejected", &CancelRejected{OrderHeader: ord, ReqRef: 5, ReqSession: 5, Reason: types.ReasonUnknownOrder}, 117, 101},
+		{"OrderAccepted", &OrderAccepted{OrderHeader: ord, ReqRef: 1, ReqSession: 5, Limit: types.Uint128FromUint64(10000), PositionSide: types.PositionSideLong}, 111, 116},
+		{"OrderRejected", &OrderRejected{OrderHeader: ord, ReqRef: 2, ReqSession: 5, Reason: types.ReasonPositionSide, SubCode: 3, PositionSide: types.PositionSideShort, Text: "margin"}, 112, 104},
+		{"Fill", &Fill{OrderHeader: ord, TradeID: 77, Liquidity: 1, Price: types.Uint128FromUint64(10000), Qty: 5, Fee: types.Int128FromInt64(250), PositionSide: types.PositionSideLong}, 113, 137},
+		{"OrderDone", &OrderDone{OrderHeader: ord, Terminal: 1, CancelReason: uint8(types.CancelReasonReduceOnly), ReqRef: 99, ReqSession: 5, PositionSide: types.PositionSideShort}, 114, 102},
+		{"OrderReplaced", &OrderReplaced{OrderHeader: ord, ReqRef: 3, ReqSession: 5, Price: types.Uint128FromUint64(10050), Qty: 15, PositionSide: types.PositionSideLong}, 115, 124},
+		{"ReplaceRejected", &ReplaceRejected{OrderHeader: ord, ReqRef: 4, ReqSession: 5, Reason: types.ReasonPriceBand, SubCode: 0, PositionSide: types.PositionSideShort}, 116, 104},
+		{"CancelRejected", &CancelRejected{OrderHeader: ord, ReqRef: 5, ReqSession: 5, Reason: types.ReasonUnknownOrder, PositionSide: types.PositionSideLong}, 117, 102},
 		{"EdgeReject", &EdgeReject{RefTemplate: TemplateNewOrder, ReqRef: 6, ClOrdID: 1001, OrderID: 0, Reason: types.ReasonInvalidPrice, Text: "bad"}, 118, 28},
 		{"ReplayGap", &ReplayGap{Oldest: 10}, 119, 8},
 		{"ReplayComplete", &ReplayComplete{Through: 20, Latest: 25}, 120, 16},
 		{"SessionClosed", &SessionClosed{ReportHeader: rpt, CloseReason: 1, Cancelled: 4}, 121, 38},
-		{"AdlClose", &AdlClose{ReportHeader: rpt, Instrument: 2, Side: types.SideSell, Lots: 10, Position: -5, Cash: types.Int128FromInt64(12345), AtMark: true}, 122, 71},
+		{"AdlClose", &AdlClose{ReportHeader: rpt, Instrument: 2, Side: types.SideSell, Lots: 10, Position: -5, Cash: types.Int128FromInt64(12345), AtMark: true, PositionSide: types.PositionSideShort}, 122, 72},
 		{"LiquidationStatus", &LiquidationStatus{ReportHeader: rpt, State: 1, Outcome: 2}, 123, 35},
 		{"OrderRunEnded", &OrderRunEnded{FeedSeq: 999}, 124, 8},
-		{"TriggerAccepted", &TriggerAccepted{ReportHeader: rpt, ReqRef: 7, ReqSession: 5, TriggerID: 300, ClOrdID: 2001, Instrument: 1, Side: types.SideSell, Qty: 5, Source: types.TriggerSourceMark, Op: types.TriggerOpAtOrBelow, Level: types.Uint128FromUint64(9900), OrdType: types.OrdTypeLimit, Price: types.Uint128FromUint64(9850), Tif: types.TifGTC, ReduceOnly: true, OCO: 0}, 125, 119},
-		{"TriggerRejected", &TriggerRejected{ReportHeader: rpt, ReqRef: 8, ReqSession: 5, ClOrdID: 2001, Reason: 31}, 126, 54},
+		{"TriggerAccepted", &TriggerAccepted{ReportHeader: rpt, ReqRef: 7, ReqSession: 5, TriggerID: 300, ClOrdID: 2001, Instrument: 1, Side: types.SideSell, Qty: 5, Source: types.TriggerSourceMark, Op: types.TriggerOpAtOrBelow, Level: types.Uint128FromUint64(9900), OrdType: types.OrdTypeLimit, Price: types.Uint128FromUint64(9850), Tif: types.TifGTC, ReduceOnly: true, OCO: 0, PositionSide: types.PositionSideLong}, 125, 120},
+		{"TriggerRejected", &TriggerRejected{ReportHeader: rpt, ReqRef: 8, ReqSession: 5, ClOrdID: 2001, Reason: types.TriggerRejectPositionSide}, 126, 54},
 		{"TriggerFired", &TriggerFired{ReportHeader: rpt, TriggerID: 300, ClOrdID: 2001, Qty: 5}, 127, 57},
 		{"TriggerCancelled", &TriggerCancelled{ReportHeader: rpt, ReqRef: 9, ReqSession: 5, TriggerID: 300, Reason: 1}, 128, 54},
 		{"TriggerDeferred", &TriggerDeferred{ReportHeader: rpt, TriggerID: 300}, 129, 41},
@@ -524,8 +524,8 @@ func TestMdClientAndOeClientLoopback(t *testing.T) {
 }
 
 func TestSBENewOrderV3BackwardsCompatDecode(t *testing.T) {
-	if SchemaVersionApp != 4 {
-		t.Fatalf("SchemaVersionApp = %d, want 4", SchemaVersionApp)
+	if SchemaVersionApp != 5 {
+		t.Fatalf("SchemaVersionApp = %d, want 5", SchemaVersionApp)
 	}
 	// Construct a v3 NewOrder with blockLength = 39 (without ExecInst byte at @39).
 	buf := allocMessage(TemplateNewOrder, SchemaIDApp, 3, 39)
@@ -2114,4 +2114,113 @@ func TestOeClientSilentCutDetection(t *testing.T) {
 			t.Fatalf("server error: %v", err)
 		}
 	})
+}
+
+func TestSBEOEV4BackwardsCompatAndV5OrderRejectedText(t *testing.T) {
+	rpt := ReportHeader{AcctSeq: 10, Seq: 20, Index: 1, T: 1000, Session: 5, Replayed: false}
+	ord := OrderHeader{
+		ReportHeader: rpt,
+		OrderID:      100,
+		ClOrdID:      200,
+		Instrument:   2,
+		Side:         types.SideBuy,
+		CumQty:       1,
+		CumCash:      types.Int128FromInt64(500),
+		Leaves:       4,
+		Status:       0,
+	}
+
+	// 1. OrderRejected v4 (blockLength=103) vs v5 (blockLength=104): varString text must decode in both!
+	v4Rej := allocMessage(TemplateOrderRejected, SchemaIDApp, 4, 103)
+	b4 := v4Rej[HeaderLength:]
+	putOrderHeader(b4, ord)
+	binary.LittleEndian.PutUint64(b4[87:95], 42)
+	binary.LittleEndian.PutUint32(b4[95:99], 5)
+	binary.LittleEndian.PutUint16(b4[99:101], uint16(types.ReasonInsufficientCollateral))
+	binary.LittleEndian.PutUint16(b4[101:103], 7)
+	var err error
+	v4Rej, err = appendVarBytes(v4Rej, []byte("v4-reject-text"))
+	if err != nil {
+		t.Fatalf("appendVarBytes v4: %v", err)
+	}
+	dec4, err := DecodeOE(v4Rej)
+	if err != nil {
+		t.Fatalf("DecodeOE v4 OrderRejected: %v", err)
+	}
+	rej4, ok := dec4.(*OrderRejected)
+	if !ok || rej4.Text != "v4-reject-text" || rej4.PositionSide != types.PositionSideNone || rej4.Reason != types.ReasonInsufficientCollateral || rej4.SubCode != 7 {
+		t.Fatalf("unexpected v4 OrderRejected: %#v", dec4)
+	}
+
+	v5Rej, err := (&OrderRejected{
+		OrderHeader:  ord,
+		ReqRef:       43,
+		ReqSession:   5,
+		Reason:       types.ReasonPositionSide,
+		SubCode:      0,
+		PositionSide: types.PositionSideShort,
+		Text:         "v5-reject-text",
+	}).Encode()
+	if err != nil {
+		t.Fatalf("Encode v5 OrderRejected: %v", err)
+	}
+	dec5, err := DecodeOE(v5Rej)
+	if err != nil {
+		t.Fatalf("DecodeOE v5 OrderRejected: %v", err)
+	}
+	rej5, ok := dec5.(*OrderRejected)
+	if !ok || rej5.Text != "v5-reject-text" || rej5.PositionSide != types.PositionSideShort || rej5.Reason != types.ReasonPositionSide {
+		t.Fatalf("unexpected v5 OrderRejected: %#v", dec5)
+	}
+
+	// 2. OrderDone v4 (blockLength=89, no reqRef/reqSession/positionSide).
+	v4Done := allocMessage(TemplateOrderDone, SchemaIDApp, 4, 89)
+	bd4 := v4Done[HeaderLength:]
+	putOrderHeader(bd4, ord)
+	bd4[87] = 1
+	bd4[88] = uint8(types.CancelReasonRequested)
+	decDone4, err := DecodeOE(v4Done)
+	if err != nil {
+		t.Fatalf("DecodeOE v4 OrderDone: %v", err)
+	}
+	done4, ok := decDone4.(*OrderDone)
+	if !ok || done4.Terminal != 1 || done4.CancelReason != uint8(types.CancelReasonRequested) || done4.ReqRef != 0 || done4.ReqSession != 0 || done4.PositionSide != types.PositionSideNone {
+		t.Fatalf("unexpected v4 OrderDone: %#v", decDone4)
+	}
+
+	// 3. Other v4 templates (PlaceTrigger=66, OrderAccepted=115, Fill=136, OrderReplaced=123,
+	// ReplaceRejected=103, CancelRejected=101, AdlClose=71, TriggerAccepted=119).
+	v4Templates := []struct {
+		name string
+		tmpl uint16
+		blk  uint16
+	}{
+		{"PlaceTrigger", TemplatePlaceTrigger, 66},
+		{"OrderAccepted", TemplateOrderAccepted, 115},
+		{"Fill", TemplateFill, 136},
+		{"OrderReplaced", TemplateOrderReplaced, 123},
+		{"ReplaceRejected", TemplateReplaceRejected, 103},
+		{"CancelRejected", TemplateCancelRejected, 101},
+		{"AdlClose", TemplateAdlClose, 71},
+		{"TriggerAccepted", TemplateTriggerAccepted, 119},
+	}
+	for _, tc := range v4Templates {
+		t.Run("v4_"+tc.name, func(t *testing.T) {
+			buf := allocMessage(tc.tmpl, SchemaIDApp, 4, tc.blk)
+			msg, err := DecodeOE(buf)
+			if err != nil {
+				t.Fatalf("DecodeOE v4 %s: %v", tc.name, err)
+			}
+			if msg.OETemplateID() != tc.tmpl {
+				t.Fatalf("template = %d, want %d", msg.OETemplateID(), tc.tmpl)
+			}
+		})
+	}
+
+	// 4. Invalid positionSide wire byte in v5 returns error without panicking.
+	bad := allocMessage(TemplateFill, SchemaIDApp, 5, 137)
+	bad[HeaderLength+136] = 99
+	if _, err := DecodeOE(bad); err == nil {
+		t.Fatalf("expected error for invalid positionSide byte 99")
+	}
 }

@@ -33,6 +33,7 @@ type NewOrderSingleRequest struct {
 	StopPx        string // exact decimal USDC trigger level
 	TimeInForce   string // "1"=GTC, "3"=IOC, "4"=FOK
 	ExecInst      string // "6"=post-only, "E"=reduce-only, "6 E"=both
+	PositionSide  types.PositionSide
 	TriggerSource *types.TriggerSource
 	OcoGroup      *uint64 // optional tag 20021: shared OCO group identifier across sibling legs (absent/"0" for none)
 	TransactTime  time.Time
@@ -187,32 +188,34 @@ func (m *SequenceResetMessage) Raw() *RawMessage   { return m.raw }
 // ExecutionReportMessage represents a parsed ExecutionReport (35=8).
 type ExecutionReportMessage struct {
 	Header
-	OrderID       string
-	ClOrdID       string
-	OrigClOrdID   string
-	ExecID        string
-	ExecType      string
-	OrdStatus     string
-	Symbol        string
-	SecurityID    string
-	Side          string
-	OrderQty      string
-	OrdType       string
-	Price         string
-	StopPx        string
-	TimeInForce   string
-	ExecInst      string
-	LastQty       string
-	LastPx        string
-	LeavesQty     string
-	CumQty        string
-	AvgPx         string
-	LastLiquidity string
-	OrdRejReason  string
-	OcoGroup      string
-	Text          string
-	TransactTime  string
-	raw           *RawMessage
+	OrderID        string
+	ClOrdID        string
+	OrigClOrdID    string
+	ExecID         string
+	ExecType       string
+	OrdStatus      string
+	Symbol         string
+	SecurityID     string
+	Side           string
+	PositionEffect string
+	PositionSide   types.PositionSide
+	OrderQty       string
+	OrdType        string
+	Price          string
+	StopPx         string
+	TimeInForce    string
+	ExecInst       string
+	LastQty        string
+	LastPx         string
+	LeavesQty      string
+	CumQty         string
+	AvgPx          string
+	LastLiquidity  string
+	OrdRejReason   string
+	OcoGroup       string
+	Text           string
+	TransactTime   string
+	raw            *RawMessage
 }
 
 func (m *ExecutionReportMessage) FIXMsgType() string { return MsgExecutionReport }
@@ -411,34 +414,46 @@ func ParseMessage(raw *RawMessage) (Message, error) {
 			raw:         raw,
 		}, nil
 	case MsgExecutionReport:
+		sideStr := raw.GetString(TagSide)
+		posEffect := raw.GetString(TagPositionEffect)
+		var posSide types.PositionSide
+		if posEffect != "" {
+			if side, ok := types.SideFromFIXString(sideStr); ok {
+				if ps, ok := types.PositionSideFromFIXEffect(side, posEffect); ok {
+					posSide = ps
+				}
+			}
+		}
 		return &ExecutionReportMessage{
-			Header:        hdr,
-			OrderID:       raw.GetString(TagOrderID),
-			ClOrdID:       raw.GetString(TagClOrdID),
-			OrigClOrdID:   raw.GetString(TagOrigClOrdID),
-			ExecID:        raw.GetString(TagExecID),
-			ExecType:      raw.GetString(TagExecType),
-			OrdStatus:     raw.GetString(TagOrdStatus),
-			Symbol:        raw.GetString(TagSymbol),
-			SecurityID:    raw.GetString(TagSecurityID),
-			Side:          raw.GetString(TagSide),
-			OrderQty:      raw.GetString(TagOrderQty),
-			OrdType:       raw.GetString(TagOrdType),
-			Price:         raw.GetString(TagPrice),
-			StopPx:        raw.GetString(TagStopPx),
-			TimeInForce:   raw.GetString(TagTimeInForce),
-			ExecInst:      raw.GetString(TagExecInst),
-			LastQty:       raw.GetString(TagLastQty),
-			LastPx:        raw.GetString(TagLastPx),
-			LeavesQty:     raw.GetString(TagLeavesQty),
-			CumQty:        raw.GetString(TagCumQty),
-			AvgPx:         raw.GetString(TagAvgPx),
-			LastLiquidity: raw.GetString(TagLastLiquidityInd),
-			OrdRejReason:  raw.GetString(TagOrdRejReason),
-			OcoGroup:      raw.GetString(TagOcoGroup),
-			Text:          raw.GetString(TagText),
-			TransactTime:  raw.GetString(TagTransactTime),
-			raw:           raw,
+			Header:         hdr,
+			OrderID:        raw.GetString(TagOrderID),
+			ClOrdID:        raw.GetString(TagClOrdID),
+			OrigClOrdID:    raw.GetString(TagOrigClOrdID),
+			ExecID:         raw.GetString(TagExecID),
+			ExecType:       raw.GetString(TagExecType),
+			OrdStatus:      raw.GetString(TagOrdStatus),
+			Symbol:         raw.GetString(TagSymbol),
+			SecurityID:     raw.GetString(TagSecurityID),
+			Side:           sideStr,
+			PositionEffect: posEffect,
+			PositionSide:   posSide,
+			OrderQty:       raw.GetString(TagOrderQty),
+			OrdType:        raw.GetString(TagOrdType),
+			Price:          raw.GetString(TagPrice),
+			StopPx:         raw.GetString(TagStopPx),
+			TimeInForce:    raw.GetString(TagTimeInForce),
+			ExecInst:       raw.GetString(TagExecInst),
+			LastQty:        raw.GetString(TagLastQty),
+			LastPx:         raw.GetString(TagLastPx),
+			LeavesQty:      raw.GetString(TagLeavesQty),
+			CumQty:         raw.GetString(TagCumQty),
+			AvgPx:          raw.GetString(TagAvgPx),
+			LastLiquidity:  raw.GetString(TagLastLiquidityInd),
+			OrdRejReason:   raw.GetString(TagOrdRejReason),
+			OcoGroup:       raw.GetString(TagOcoGroup),
+			Text:           raw.GetString(TagText),
+			TransactTime:   raw.GetString(TagTransactTime),
+			raw:            raw,
 		}, nil
 	case MsgOrderCancelReject:
 		return &OrderCancelRejectMessage{

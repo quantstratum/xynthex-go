@@ -1497,3 +1497,106 @@ func TestWSHelloRejectedError(t *testing.T) {
 		}
 	})
 }
+
+func TestHedgeModeWSMessagesAndSetPositionMode(t *testing.T) {
+	// Verify DecodeServerMessage for positionModeChanged, positionModeRejected,
+	// accountSnapshot.positionMode, and hedge-mode positionSide fields.
+	changedRaw := `{"type":"positionModeChanged","acctSeq":"11","seq":"100","index":0,"t":"5000","session":0,"replayed":false,"reqRef":"7","reqSession":4,"mode":"hedge"}`
+	msg, err := DecodeServerMessage([]byte(changedRaw))
+	if err != nil {
+		t.Fatalf("DecodeServerMessage(positionModeChanged): %v", err)
+	}
+	pmc, ok := msg.(*PositionModeChangedMsg)
+	if !ok || pmc.Mode != types.PositionModeHedge || pmc.ReqRef != 7 || pmc.ReqSession != 4 || pmc.AcctSeq != 11 || pmc.Session != 0 {
+		t.Fatalf("unexpected PositionModeChangedMsg: %#v", msg)
+	}
+
+	rejRaw := `{"type":"positionModeRejected","acctSeq":"12","seq":"101","index":0,"t":"5001","session":4,"replayed":false,"reqRef":"8","reqSession":4,"reason":"OpenPosition"}`
+	msg, err = DecodeServerMessage([]byte(rejRaw))
+	if err != nil {
+		t.Fatalf("DecodeServerMessage(positionModeRejected): %v", err)
+	}
+	pmr, ok := msg.(*PositionModeRejectedMsg)
+	if !ok || pmr.Reason != types.PositionModeRejectOpenPosition || pmr.ReqRef != 8 || pmr.ReqSession != 4 {
+		t.Fatalf("unexpected PositionModeRejectedMsg: %#v", msg)
+	}
+
+	snapRaw := `{"type":"accountSnapshot","id":1,"seq":"50","t":"9000","positionMode":"hedge","orders":[{"orderId":"1","clOrdId":"2","session":4,"instrument":2,"side":"buy","positionSide":"long","price":"10000","leaves":"5","cumQty":"0","status":"new"}],"positions":[{"positionId":"2:long","instrument":2,"positionSide":"long","lots":"5"},{"positionId":"2:short","instrument":2,"positionSide":"short","lots":"-3"}],"collateral":null,"liquidation":null}`
+	msg, err = DecodeServerMessage([]byte(snapRaw))
+	if err != nil {
+		t.Fatalf("DecodeServerMessage(accountSnapshot): %v", err)
+	}
+	snap, ok := msg.(*AccountSnapshotMsg)
+	if !ok || snap.PositionMode != types.PositionModeHedge || len(snap.Orders) != 1 || snap.Orders[0].PositionSide != types.PositionSideLong || len(snap.Positions) != 2 || snap.Positions[0].PositionID != "2:long" || snap.Positions[0].PositionSide != types.PositionSideLong || snap.Positions[1].PositionSide != types.PositionSideShort {
+		t.Fatalf("unexpected AccountSnapshotMsg: %#v", msg)
+	}
+
+	doneRaw := `{"type":"orderDone","acctSeq":"13","seq":"102","index":0,"t":"5002","session":4,"replayed":false,"orderId":"1","clOrdId":"2","instrument":2,"side":"buy","positionSide":"long","cumQty":"0","cumCash":"0","leaves":"0","status":"cancelled","terminal":"cancelled","cancelReason":"requested","reqRef":"9","reqSession":4}`
+	msg, err = DecodeServerMessage([]byte(doneRaw))
+	if err != nil {
+		t.Fatalf("DecodeServerMessage(orderDone): %v", err)
+	}
+	done, ok := msg.(*OrderDoneMsg)
+	if !ok || done.PositionSide != types.PositionSideLong || done.ReqRef == nil || *done.ReqRef != 9 || done.ReqSession == nil || *done.ReqSession != 4 {
+		t.Fatalf("unexpected OrderDoneMsg: %#v", msg)
+	}
+
+	// End-to-end SetPositionMode over mock WS server.
+	gotReqCh := make(chan SetPositionModeReq, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+		ctx := r.Context()
+		if _, _, err := conn.Read(ctx); err != nil {
+			return
+		}
+		welcome, _ := json.Marshal(WelcomeMsg{
+			Type:         "welcome",
+			Protocol:     1,
+			Feed:         1,
+			HeartbeatMs:  5000,
+			CashDecimals: 6,
+			XYZQuantum:   "0.001",
+		})
+		_ = conn.Write(ctx, websocket.MessageText, welcome)
+
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		var req SetPositionModeReq
+		if err := json.Unmarshal(data, &req); err == nil {
+			gotReqCh <- req
+		}
+		_ = conn.Write(ctx, websocket.MessageText, []byte(changedRaw))
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	client, _, err := Dial(ctx, DialOptions{URL: wsURL, Token: "tok", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	if err := client.SetPositionMode(ctx, 7, types.PositionModeHedge); err != nil {
+		t.Fatalf("SetPositionMode: %v", err)
+	}
+	req := <-gotReqCh
+	if req.Type != "setPositionMode" || req.ReqID != 7 || req.Mode != types.PositionModeHedge {
+		t.Fatalf("unexpected outbound SetPositionModeReq: %+v", req)
+	}
+	reply, err := client.ReadMessage(ctx)
+	if err != nil {
+		t.Fatalf("ReadMessage: %v", err)
+	}
+	if _, ok := reply.(*PositionModeChangedMsg); !ok {
+		t.Fatalf("expected *PositionModeChangedMsg, got %T", reply)
+	}
+}

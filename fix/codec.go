@@ -59,6 +59,7 @@ const (
 	TagText                    = 58
 	TagTimeInForce             = 59
 	TagTransactTime            = 60
+	TagPositionEffect          = 77
 	TagEncryptMethod           = 98
 	TagStopPx                  = 99
 	TagCxlRejReason            = 102

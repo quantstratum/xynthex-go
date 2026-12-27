@@ -16,7 +16,7 @@ import (
 
 // XynthexServerVersion is the target Xynthex server release that this client
 // version is built and verified against.
-const XynthexServerVersion = "1.2.62"
+const XynthexServerVersion = "1.2.76"
 
 // Default production endpoints for Xynthex gateways (all TLS).
 const (
@@ -367,10 +367,10 @@ func (d *Dec128) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ReasonCode is the unified S1 rejection reason code (0..34) across all Xynthex gateways.
+// ReasonCode is the unified S1 rejection reason code (0..35) across all Xynthex gateways.
 type ReasonCode uint16
 
-// Unified S1 reason codes (0..34).
+// Unified S1 reason codes (0..35).
 const (
 	ReasonUnknownInstrument       ReasonCode = 0
 	ReasonNotActive               ReasonCode = 1
@@ -407,9 +407,10 @@ const (
 	ReasonPostOnlyWouldCross      ReasonCode = 32
 	ReasonReduceOnlyWouldIncrease ReasonCode = 33
 	ReasonUnknownPosition         ReasonCode = 34
+	ReasonPositionSide            ReasonCode = 35
 )
 
-var reasonNames = [35]string{
+var reasonNames = [36]string{
 	ReasonUnknownInstrument:       "UnknownInstrument",
 	ReasonNotActive:               "NotActive",
 	ReasonDuplicateClOrdID:        "DuplicateClOrdId",
@@ -445,6 +446,7 @@ var reasonNames = [35]string{
 	ReasonPostOnlyWouldCross:      "PostOnlyWouldCross",
 	ReasonReduceOnlyWouldIncrease: "ReduceOnlyWouldIncrease",
 	ReasonUnknownPosition:         "UnknownPosition",
+	ReasonPositionSide:            "PositionSide",
 }
 
 // String returns the canonical S1 name for the reason code.
@@ -491,6 +493,161 @@ func (s Side) FIXString() string {
 		return "2"
 	}
 	return "1"
+}
+
+// SideFromFIXString parses a FIX 4.4 Side (54) value ("1" or "2").
+func SideFromFIXString(v string) (Side, bool) {
+	switch v {
+	case "1":
+		return SideBuy, true
+	case "2":
+		return SideSell, true
+	default:
+		return 0, false
+	}
+}
+
+// PositionMode identifies an account's position accounting mode.
+type PositionMode string
+
+const (
+	PositionModeOneWay PositionMode = "oneWay"
+	PositionModeHedge  PositionMode = "hedge"
+)
+
+// PositionSide identifies the position leg on a derivative in hedge mode.
+// An empty value indicates no leg (one-way mode, spot, or liquidation order).
+type PositionSide string
+
+const (
+	PositionSideNone  PositionSide = ""
+	PositionSideLong  PositionSide = "long"
+	PositionSideShort PositionSide = "short"
+)
+
+// SBEUint8 returns the SBE schema v5 uint8 encoding (0=none, 1=long, 2=short).
+func (p PositionSide) SBEUint8() uint8 {
+	switch p {
+	case PositionSideLong:
+		return 1
+	case PositionSideShort:
+		return 2
+	default:
+		return 0
+	}
+}
+
+// PositionSideFromSBE decodes an SBE schema v5 positionSide uint8 (0=none, 1=long, 2=short).
+func PositionSideFromSBE(v uint8) (PositionSide, bool) {
+	switch v {
+	case 0:
+		return PositionSideNone, true
+	case 1:
+		return PositionSideLong, true
+	case 2:
+		return PositionSideShort, true
+	default:
+		return "", false
+	}
+}
+
+// SBEExecInstBit returns the SBE NewOrder (101) execInst leg bit (4=long, 8=short, 0=none).
+func (p PositionSide) SBEExecInstBit() uint8 {
+	switch p {
+	case PositionSideLong:
+		return ExecInstLongLeg
+	case PositionSideShort:
+		return ExecInstShortLeg
+	default:
+		return 0
+	}
+}
+
+// PositionSideFromSBEExecInst decodes the leg bits from an SBE NewOrder (101) execInst byte.
+// Returns ("", false) when both long and short bits are set simultaneously.
+func PositionSideFromSBEExecInst(execInst uint8) (PositionSide, bool) {
+	longSet := execInst&ExecInstLongLeg != 0
+	shortSet := execInst&ExecInstShortLeg != 0
+	if longSet && shortSet {
+		return "", false
+	}
+	if longSet {
+		return PositionSideLong, true
+	}
+	if shortSet {
+		return PositionSideShort, true
+	}
+	return PositionSideNone, true
+}
+
+// FIXPositionEffect returns the FIX 4.4 PositionEffect (77) value ("O" or "C")
+// for the given order side and position leg, or "" when no leg is set.
+// Mapping: buy+long="O", buy+short="C", sell+long="C", sell+short="O".
+func (p PositionSide) FIXPositionEffect(side Side) string {
+	switch p {
+	case PositionSideLong:
+		if side == SideSell {
+			return "C"
+		}
+		return "O"
+	case PositionSideShort:
+		if side == SideSell {
+			return "O"
+		}
+		return "C"
+	default:
+		return ""
+	}
+}
+
+// PositionSideFromFIXEffect derives PositionSide from FIX Side (54) and PositionEffect (77).
+// An empty effect returns (PositionSideNone, true).
+func PositionSideFromFIXEffect(side Side, effect string) (PositionSide, bool) {
+	switch effect {
+	case "":
+		return PositionSideNone, true
+	case "O":
+		if side == SideSell {
+			return PositionSideShort, true
+		}
+		return PositionSideLong, true
+	case "C":
+		if side == SideSell {
+			return PositionSideLong, true
+		}
+		return PositionSideShort, true
+	default:
+		return "", false
+	}
+}
+
+// PositionModeRejectReason identifies why a position-mode change was rejected
+// (HTTP 409 on PUT /api/v1/account/position-mode or WS positionModeRejected).
+type PositionModeRejectReason string
+
+const (
+	PositionModeRejectOpenPosition   PositionModeRejectReason = "OpenPosition"
+	PositionModeRejectLiveOrder      PositionModeRejectReason = "LiveOrder"
+	PositionModeRejectOpenTrigger    PositionModeRejectReason = "OpenTrigger"
+	PositionModeRejectUnknownAccount PositionModeRejectReason = "UnknownAccount"
+)
+
+// ParsePositionModeRejectReason resolves a position-mode rejection reason string
+// (optionally with ":detail") to a typed PositionModeRejectReason.
+func ParsePositionModeRejectReason(name string) (PositionModeRejectReason, bool) {
+	base := name
+	if idx := strings.IndexByte(name, ':'); idx >= 0 {
+		base = name[:idx]
+	}
+	switch PositionModeRejectReason(base) {
+	case PositionModeRejectOpenPosition,
+		PositionModeRejectLiveOrder,
+		PositionModeRejectOpenTrigger,
+		PositionModeRejectUnknownAccount:
+		return PositionModeRejectReason(base), true
+	default:
+		return "", false
+	}
 }
 
 // OrdType is the order type on SBE and WebSocket.
@@ -772,6 +929,21 @@ func (r CancelReason) FIXString() string {
 const (
 	ExecInstPostOnly   uint8 = 0x01
 	ExecInstReduceOnly uint8 = 0x02
+	ExecInstLongLeg    uint8 = 0x04
+	ExecInstShortLeg   uint8 = 0x08
+)
+
+// TriggerReject reason codes for SBE TriggerRejected (template 126).
+const (
+	TriggerRejectUnknownAccount     uint8 = 0
+	TriggerRejectUnknownInstrument  uint8 = 1
+	TriggerRejectInvalid            uint8 = 2
+	TriggerRejectDuplicateClOrdID   uint8 = 3
+	TriggerRejectUnknownTrigger     uint8 = 4
+	TriggerRejectNotOwner           uint8 = 5
+	TriggerRejectSession            uint8 = 6
+	TriggerRejectQuantityOutOfRange uint8 = 7
+	TriggerRejectPositionSide       uint8 = 8
 )
 
 // MassCancelScope identifies the scope of a mass cancel request.
@@ -870,4 +1042,12 @@ func (e *APIError) Error() string {
 // ReasonCode attempts to parse the structured S1 ReasonCode from Reason.
 func (e *APIError) ReasonCode() (ReasonCode, bool) {
 	return ParseReasonCode(e.Reason)
+}
+
+// PositionModeRejectReason attempts to parse a typed PositionModeRejectReason from Reason.
+func (e *APIError) PositionModeRejectReason() (PositionModeRejectReason, bool) {
+	if e == nil {
+		return "", false
+	}
+	return ParsePositionModeRejectReason(e.Reason)
 }

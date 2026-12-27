@@ -151,13 +151,13 @@ func TestDec128RoundTrip(t *testing.T) {
 }
 
 func TestReasonCodes(t *testing.T) {
-	if XynthexServerVersion != "1.2.62" {
-		t.Fatalf("XynthexServerVersion = %q, want 1.2.62", XynthexServerVersion)
+	if XynthexServerVersion != "1.2.76" {
+		t.Fatalf("XynthexServerVersion = %q, want 1.2.76", XynthexServerVersion)
 	}
 	if WSCloseReasonTakenOver != "takenOver" {
 		t.Fatalf("WSCloseReasonTakenOver = %q, want takenOver", WSCloseReasonTakenOver)
 	}
-	for code := ReasonCode(0); code <= ReasonUnknownPosition; code++ {
+	for code := ReasonCode(0); code <= ReasonPositionSide; code++ {
 		name := code.String()
 		parsed, ok := ParseReasonCode(name)
 		if !ok || parsed != code {
@@ -172,6 +172,9 @@ func TestReasonCodes(t *testing.T) {
 	}
 	if ReasonUnknownPosition != 34 || ReasonUnknownPosition.String() != "UnknownPosition" {
 		t.Fatalf("unexpected ReasonUnknownPosition: %d / %q", ReasonUnknownPosition, ReasonUnknownPosition.String())
+	}
+	if ReasonPositionSide != 35 || ReasonPositionSide.String() != "PositionSide" {
+		t.Fatalf("unexpected ReasonPositionSide: %d / %q", ReasonPositionSide, ReasonPositionSide.String())
 	}
 	parsed, ok := ParseReasonCode("InvalidPrice:zero tick")
 	if !ok || parsed != ReasonInvalidPrice {
@@ -250,5 +253,106 @@ func TestV1212CancelReasons(t *testing.T) {
 	}
 	if CancelReasonPriceBand.FIXString() != "PriceBand" {
 		t.Fatalf("CancelReasonPriceBand.FIXString() = %q, want PriceBand", CancelReasonPriceBand.FIXString())
+	}
+}
+
+func TestHedgeModeTypes(t *testing.T) {
+	if PositionModeOneWay != "oneWay" || PositionModeHedge != "hedge" {
+		t.Fatalf("unexpected PositionMode constants: %q %q", PositionModeOneWay, PositionModeHedge)
+	}
+	if ExecInstLongLeg != 4 || ExecInstShortLeg != 8 {
+		t.Fatalf("unexpected SBE leg ExecInst bits: long=%d short=%d", ExecInstLongLeg, ExecInstShortLeg)
+	}
+	if TriggerRejectPositionSide != 8 {
+		t.Fatalf("TriggerRejectPositionSide = %d, want 8", TriggerRejectPositionSide)
+	}
+
+	// SBE uint8 round-trip.
+	sbeCases := []struct {
+		ps   PositionSide
+		wire uint8
+	}{
+		{PositionSideNone, 0},
+		{PositionSideLong, 1},
+		{PositionSideShort, 2},
+	}
+	for _, tc := range sbeCases {
+		if got := tc.ps.SBEUint8(); got != tc.wire {
+			t.Fatalf("%q.SBEUint8() = %d, want %d", tc.ps, got, tc.wire)
+		}
+		gotPS, ok := PositionSideFromSBE(tc.wire)
+		if !ok || gotPS != tc.ps {
+			t.Fatalf("PositionSideFromSBE(%d) = (%q, %v), want (%q, true)", tc.wire, gotPS, ok, tc.ps)
+		}
+	}
+	if _, ok := PositionSideFromSBE(3); ok {
+		t.Fatalf("expected PositionSideFromSBE(3) to fail")
+	}
+
+	// SBE ExecInst leg bits.
+	if PositionSideLong.SBEExecInstBit() != ExecInstLongLeg || PositionSideShort.SBEExecInstBit() != ExecInstShortLeg || PositionSideNone.SBEExecInstBit() != 0 {
+		t.Fatalf("unexpected SBEExecInstBit values")
+	}
+	if ps, ok := PositionSideFromSBEExecInst(ExecInstPostOnly | ExecInstLongLeg); !ok || ps != PositionSideLong {
+		t.Fatalf("PositionSideFromSBEExecInst(postOnly|long) = (%q, %v)", ps, ok)
+	}
+	if ps, ok := PositionSideFromSBEExecInst(ExecInstReduceOnly | ExecInstShortLeg); !ok || ps != PositionSideShort {
+		t.Fatalf("PositionSideFromSBEExecInst(reduceOnly|short) = (%q, %v)", ps, ok)
+	}
+	if ps, ok := PositionSideFromSBEExecInst(ExecInstPostOnly); !ok || ps != PositionSideNone {
+		t.Fatalf("PositionSideFromSBEExecInst(postOnly) = (%q, %v)", ps, ok)
+	}
+	if _, ok := PositionSideFromSBEExecInst(ExecInstLongLeg | ExecInstShortLeg); ok {
+		t.Fatalf("expected PositionSideFromSBEExecInst(long|short) to fail")
+	}
+
+	// FIX PositionEffect (77) mapping.
+	fixCases := []struct {
+		side   Side
+		ps     PositionSide
+		effect string
+	}{
+		{SideBuy, PositionSideLong, "O"},
+		{SideBuy, PositionSideShort, "C"},
+		{SideSell, PositionSideLong, "C"},
+		{SideSell, PositionSideShort, "O"},
+		{SideBuy, PositionSideNone, ""},
+		{SideSell, PositionSideNone, ""},
+	}
+	for _, tc := range fixCases {
+		if got := tc.ps.FIXPositionEffect(tc.side); got != tc.effect {
+			t.Fatalf("%q.FIXPositionEffect(%v) = %q, want %q", tc.ps, tc.side, got, tc.effect)
+		}
+		gotPS, ok := PositionSideFromFIXEffect(tc.side, tc.effect)
+		if !ok || gotPS != tc.ps {
+			t.Fatalf("PositionSideFromFIXEffect(%v, %q) = (%q, %v), want (%q, true)", tc.side, tc.effect, gotPS, ok, tc.ps)
+		}
+	}
+	if _, ok := PositionSideFromFIXEffect(SideBuy, "R"); ok {
+		t.Fatalf("expected PositionSideFromFIXEffect(buy, R) to fail")
+	}
+
+	// PositionModeRejectReason + APIError helper.
+	for _, want := range []PositionModeRejectReason{
+		PositionModeRejectOpenPosition,
+		PositionModeRejectLiveOrder,
+		PositionModeRejectOpenTrigger,
+		PositionModeRejectUnknownAccount,
+	} {
+		apiErr := &APIError{StatusCode: 409, Reason: string(want)}
+		got, ok := apiErr.PositionModeRejectReason()
+		if !ok || got != want {
+			t.Fatalf("APIError(%q).PositionModeRejectReason() = (%q, %v), want (%q, true)", want, got, ok, want)
+		}
+	}
+	if got, ok := (&APIError{StatusCode: 409, Reason: "OpenPosition:detail"}).PositionModeRejectReason(); !ok || got != PositionModeRejectOpenPosition {
+		t.Fatalf("expected detail-suffixed reason to parse, got (%q, %v)", got, ok)
+	}
+	if _, ok := (&APIError{StatusCode: 400, Reason: "Unsupported"}).PositionModeRejectReason(); ok {
+		t.Fatalf("expected non-position-mode reason to return false")
+	}
+	var nilErr *APIError
+	if _, ok := nilErr.PositionModeRejectReason(); ok {
+		t.Fatalf("expected nil APIError.PositionModeRejectReason() to return false")
 	}
 }

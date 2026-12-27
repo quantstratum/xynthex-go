@@ -931,3 +931,118 @@ func TestRestTraderReadRetryOn503IngressFull(t *testing.T) {
 		}
 	})
 }
+
+func TestHedgeModePlanningAndExecution(t *testing.T) {
+	// 1. Local position keys distinguish long and short legs on the same instrument.
+	longPos := PositionFromREST(rest.PositionView{
+		PositionID:   "2:long",
+		Instrument:   2,
+		PositionSide: types.PositionSideLong,
+		Lots:         10,
+	})
+	shortPos := PositionFromREST(rest.PositionView{
+		PositionID:   "2:short",
+		Instrument:   2,
+		PositionSide: types.PositionSideShort,
+		Lots:         -6,
+	})
+	posMap := map[PositionKey]Position{
+		longPos.Key():  longPos,
+		shortPos.Key(): shortPos,
+	}
+	if len(posMap) != 2 {
+		t.Fatalf("expected 2 distinct keys in hedge mode, got %d", len(posMap))
+	}
+
+	// 2. PlanCloseAll plans both legs with their respective closing side and positionSide.
+	instMap := map[uint32]InstrumentMeta{
+		2: {Instrument: 2, Symbol: "XYZ-PERP", Kind: "perpetual", MinQty: 1, MaxQty: 100},
+	}
+	plan := PlanCloseAll([]Position{longPos, shortPos}, instMap, CloseOptions{})
+	if len(plan.Skipped) != 0 || len(plan.Tickets) != 2 {
+		t.Fatalf("unexpected hedge PlanCloseAll: %+v", plan)
+	}
+	if plan.Tickets[0].Side != types.SideSell || plan.Tickets[0].PositionSide != types.PositionSideLong || plan.Tickets[0].Qty != 10 {
+		t.Fatalf("unexpected long close ticket: %+v", plan.Tickets[0])
+	}
+	if plan.Tickets[1].Side != types.SideBuy || plan.Tickets[1].PositionSide != types.PositionSideShort || plan.Tickets[1].Qty != 6 {
+		t.Fatalf("unexpected short close ticket: %+v", plan.Tickets[1])
+	}
+
+	// Filter to a single leg via CloseOptions.PositionSide.
+	shortOnly := PlanCloseAll([]Position{longPos, shortPos}, instMap, CloseOptions{PositionSide: types.PositionSideShort})
+	if len(shortOnly.Tickets) != 1 || shortOnly.Tickets[0].PositionSide != types.PositionSideShort {
+		t.Fatalf("expected only short leg ticket, got %+v", shortOnly.Tickets)
+	}
+
+	// 3. BuildTpSlTickets propagates PositionSide to both legs.
+	tp := types.Uint128FromUint64(9000)
+	sl := types.Uint128FromUint64(11000)
+	tpslTickets, err := BuildTpSlTickets(TpSlRequest{
+		Instrument:   2,
+		PositionSide: types.PositionSideShort,
+		PositionLots: -6,
+		TakeProfit:   &tp,
+		StopLoss:     &sl,
+	})
+	if err != nil {
+		t.Fatalf("BuildTpSlTickets: %v", err)
+	}
+	if len(tpslTickets) != 2 || tpslTickets[0].PositionSide != types.PositionSideShort || tpslTickets[1].PositionSide != types.PositionSideShort {
+		t.Fatalf("expected positionSide=short on both TP/SL tickets: %+v", tpslTickets)
+	}
+
+	// 4. RestTrader propagates positionSide on ClosePosition (both legs and single leg) and PlaceTpSl.
+	var mu sync.Mutex
+	var gotOrders []rest.NewOrderBody
+	var gotTriggers []rest.PlaceTriggerBody
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/positions":
+			_, _ = w.Write([]byte(`{"seq":"1","t":"1","positions":[{"positionId":"2:long","instrument":2,"positionSide":"long","lots":"10","basis":"0","realised":"0","fees":"0","funding":"0"},{"positionId":"2:short","instrument":2,"positionSide":"short","lots":"-6","basis":"0","realised":"0","fees":"0","funding":"0"}],"next":null}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/instruments":
+			_, _ = w.Write([]byte(`{"defSeq":"1","instruments":[{"instrument":2,"symbol":"XYZ-PERP","kind":"Perpetual","minQty":"1","maxQty":"100"}],"feedSeq":"1","releaseT":"1"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/orders":
+			var body rest.NewOrderBody
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			gotOrders = append(gotOrders, body)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"outcome":"accepted","orderId":"55","status":"filled","reports":[]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/triggers":
+			var body rest.PlaceTriggerBody
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			gotTriggers = append(gotTriggers, body)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"outcome":"accepted","triggerId":"77","status":"new","reports":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	rc := rest.NewClient(rest.WithBaseURL(srv.URL), rest.WithHTTPClient(srv.Client()))
+	trader := NewRestTrader(rc, 500)
+	closeRes, err := trader.ClosePosition(context.Background(), 2, CloseOptions{})
+	if err != nil {
+		t.Fatalf("RestTrader.ClosePosition: %v", err)
+	}
+	if len(closeRes.Sent) != 2 || len(gotOrders) != 2 {
+		t.Fatalf("expected 2 close orders for both hedge legs, got sent=%d orders=%d", len(closeRes.Sent), len(gotOrders))
+	}
+	if gotOrders[0].PositionSide != types.PositionSideLong || gotOrders[1].PositionSide != types.PositionSideShort {
+		t.Fatalf("unexpected REST order positionSides: %+v", gotOrders)
+	}
+
+	tpRes, err := trader.PlaceTpSl(context.Background(), TpSlRequest{
+		Instrument:   2,
+		PositionSide: types.PositionSideLong,
+		PositionLots: 10,
+		TakeProfit:   &sl,
+	})
+	if err != nil || len(tpRes.Placed) != 1 || len(gotTriggers) != 1 || gotTriggers[0].PositionSide != types.PositionSideLong {
+		t.Fatalf("unexpected RestTrader.PlaceTpSl: res=%+v err=%v triggers=%+v", tpRes, err, gotTriggers)
+	}
+}

@@ -242,12 +242,13 @@ func (t *RestTrader) submitCloseTickets(ctx context.Context, tickets []CloseOrde
 		inst := ticket.Instrument
 		// REST market orders MUST omit price and tif per OpenAPI.
 		body := rest.NewOrderBody{
-			ClOrdID:    types.U64(clOrdID),
-			Instrument: &inst,
-			Side:       ticket.Side.WSString(),
-			Qty:        types.U64(ticket.Qty),
-			OrdType:    types.OrdTypeMarket.WSString(),
-			ReduceOnly: ticket.ReduceOnly,
+			ClOrdID:      types.U64(clOrdID),
+			Instrument:   &inst,
+			Side:         ticket.Side.WSString(),
+			Qty:          types.U64(ticket.Qty),
+			OrdType:      types.OrdTypeMarket.WSString(),
+			ReduceOnly:   ticket.ReduceOnly,
+			PositionSide: ticket.PositionSide,
 		}
 		ans, err := t.client.PlaceOrder(ctx, body)
 		if err != nil {
@@ -297,12 +298,15 @@ func (t *RestTrader) ClosePosition(ctx context.Context, instrumentID uint32, opt
 		return nil, err
 	}
 
-	pos := Position{Instrument: instrumentID, Lots: 0}
+	var matched []Position
 	for _, p := range positions {
-		if p.Instrument == instrumentID {
-			pos = p
-			break
+		if p.Instrument != instrumentID {
+			continue
 		}
+		if opts.PositionSide != "" && p.PositionSide != opts.PositionSide {
+			continue
+		}
+		matched = append(matched, p)
 	}
 	var metaPtr *InstrumentMeta
 	if m, ok := metaMap[instrumentID]; ok {
@@ -310,13 +314,31 @@ func (t *RestTrader) ClosePosition(ctx context.Context, instrumentID uint32, opt
 		metaPtr = &metaCopy
 	}
 
-	tickets, skipped := PlanClosePosition(pos, metaPtr, opts.SplitOversize)
-	if skipped != nil {
+	if len(matched) == 0 {
+		pos := Position{Instrument: instrumentID, PositionSide: opts.PositionSide, Lots: 0}
+		_, skipped := PlanClosePosition(pos, metaPtr, opts.SplitOversize)
 		return &ClosePositionResult{Skipped: skipped}, nil
+	}
+
+	var tickets []CloseOrderTicket
+	var firstSkipped *SkippedPosition
+	for _, pos := range matched {
+		legTickets, skipped := PlanClosePosition(pos, metaPtr, opts.SplitOversize)
+		if skipped != nil {
+			if firstSkipped == nil {
+				firstSkipped = skipped
+			}
+			continue
+		}
+		tickets = append(tickets, legTickets...)
+	}
+	if len(tickets) == 0 {
+		return &ClosePositionResult{Skipped: firstSkipped}, nil
 	}
 	sent, failures := t.submitCloseTickets(ctx, tickets)
 	return &ClosePositionResult{
 		Sent:     sent,
+		Skipped:  firstSkipped,
 		Failures: failures,
 	}, nil
 }
@@ -434,15 +456,16 @@ func (t *RestTrader) CancelAllOrders(ctx context.Context, opts CancelAllOptions)
 
 func buildRestTriggerBody(ticket TriggerTicket, clOrdID uint64, ocoGroup uint64) rest.PlaceTriggerBody {
 	body := rest.PlaceTriggerBody{
-		ClOrdID:    types.U64(clOrdID),
-		Instrument: ticket.Instrument,
-		Side:       ticket.Side.WSString(),
-		Qty:        types.U64(ticket.Qty),
-		Source:     ticket.Source.WSString(),
-		Op:         ticket.Op.WSString(),
-		Level:      ticket.Level,
-		OrdType:    ticket.OrdType.WSString(),
-		ReduceOnly: ticket.ReduceOnly,
+		ClOrdID:      types.U64(clOrdID),
+		Instrument:   ticket.Instrument,
+		Side:         ticket.Side.WSString(),
+		Qty:          types.U64(ticket.Qty),
+		Source:       ticket.Source.WSString(),
+		Op:           ticket.Op.WSString(),
+		Level:        ticket.Level,
+		OrdType:      ticket.OrdType.WSString(),
+		ReduceOnly:   ticket.ReduceOnly,
+		PositionSide: ticket.PositionSide,
 	}
 	// REST market child triggers MUST omit price and tif.
 	if ticket.OrdType == types.OrdTypeLimit {

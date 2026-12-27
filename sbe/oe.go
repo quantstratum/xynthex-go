@@ -9,7 +9,7 @@ import (
 	"github.com/quantstratum/xynthex-go/types"
 )
 
-// SBE-OE template IDs (Schema 22617, Version 4, IDs 100..130).
+// SBE-OE template IDs (Schema 22617, Version 5, IDs 100..130).
 const (
 	TemplateCredentials         uint16 = 100
 	TemplateNewOrder            uint16 = 101
@@ -222,7 +222,7 @@ func (m *ReportReplayRequest) Encode() ([]byte, error) {
 	return buf, nil
 }
 
-// PlaceTrigger (template 105, blockLength 66).
+// PlaceTrigger (template 105, blockLength 67 in schema v5; 66 in v3/v4).
 type PlaceTrigger struct {
 	ClOrdID    uint64
 	Instrument uint32
@@ -237,14 +237,15 @@ type PlaceTrigger struct {
 	ReduceOnly bool
 	// OCO is a shared OCO group identifier across sibling trigger legs (0 if none).
 	// Manually cancelling one leg does not cancel the other leg.
-	OCO uint64
+	OCO          uint64
+	PositionSide types.PositionSide
 }
 
 func (m *PlaceTrigger) OETemplateID() uint16 { return TemplatePlaceTrigger }
 
 // Encode serializes PlaceTrigger to SBE bytes.
 func (m *PlaceTrigger) Encode() ([]byte, error) {
-	buf := allocMessage(TemplatePlaceTrigger, SchemaIDApp, SchemaVersionApp, 66)
+	buf := allocMessage(TemplatePlaceTrigger, SchemaIDApp, SchemaVersionApp, 67)
 	b := buf[HeaderLength:]
 	binary.LittleEndian.PutUint64(b[0:8], m.ClOrdID)
 	binary.LittleEndian.PutUint32(b[8:12], m.Instrument)
@@ -260,6 +261,7 @@ func (m *PlaceTrigger) Encode() ([]byte, error) {
 		b[57] = 1
 	}
 	binary.LittleEndian.PutUint64(b[58:66], m.OCO)
+	b[66] = m.PositionSide.SBEUint8()
 	return buf, nil
 }
 
@@ -323,66 +325,71 @@ func (m *SessionInfo) Encode() ([]byte, error) {
 	return buf, nil
 }
 
-// OrderAccepted (template 111, blockLength 115).
+// OrderAccepted (template 111, blockLength 116 in schema v5; 115 in v4).
 type OrderAccepted struct {
 	OrderHeader
-	ReqRef     uint64
-	ReqSession uint32
-	Limit      types.Uint128
+	ReqRef       uint64
+	ReqSession   uint32
+	Limit        types.Uint128
+	PositionSide types.PositionSide
 }
 
 func (m *OrderAccepted) OETemplateID() uint16 { return TemplateOrderAccepted }
 
 // Encode serializes OrderAccepted to SBE bytes.
 func (m *OrderAccepted) Encode() ([]byte, error) {
-	buf := allocMessage(TemplateOrderAccepted, SchemaIDApp, SchemaVersionApp, 115)
+	buf := allocMessage(TemplateOrderAccepted, SchemaIDApp, SchemaVersionApp, 116)
 	b := buf[HeaderLength:]
 	putOrderHeader(b, m.OrderHeader)
 	binary.LittleEndian.PutUint64(b[87:95], m.ReqRef)
 	binary.LittleEndian.PutUint32(b[95:99], m.ReqSession)
 	putTicks128(b, 99, m.Limit)
+	b[115] = m.PositionSide.SBEUint8()
 	return buf, nil
 }
 
-// OrderRejected (template 112, blockLength 103) + varString text.
+// OrderRejected (template 112, blockLength 104 in schema v5; 103 in v4) + varString text.
 type OrderRejected struct {
 	OrderHeader
-	ReqRef     uint64
-	ReqSession uint32
-	Reason     types.ReasonCode
-	SubCode    uint16
-	Text       string
+	ReqRef       uint64
+	ReqSession   uint32
+	Reason       types.ReasonCode
+	SubCode      uint16
+	PositionSide types.PositionSide
+	Text         string
 }
 
 func (m *OrderRejected) OETemplateID() uint16 { return TemplateOrderRejected }
 
 // Encode serializes OrderRejected to SBE bytes.
 func (m *OrderRejected) Encode() ([]byte, error) {
-	buf := allocMessage(TemplateOrderRejected, SchemaIDApp, SchemaVersionApp, 103)
+	buf := allocMessage(TemplateOrderRejected, SchemaIDApp, SchemaVersionApp, 104)
 	b := buf[HeaderLength:]
 	putOrderHeader(b, m.OrderHeader)
 	binary.LittleEndian.PutUint64(b[87:95], m.ReqRef)
 	binary.LittleEndian.PutUint32(b[95:99], m.ReqSession)
 	binary.LittleEndian.PutUint16(b[99:101], uint16(m.Reason))
 	binary.LittleEndian.PutUint16(b[101:103], m.SubCode)
+	b[103] = m.PositionSide.SBEUint8()
 	return appendVarBytes(buf, []byte(m.Text))
 }
 
-// Fill (template 113, blockLength 136).
+// Fill (template 113, blockLength 137 in schema v5; 136 in v4).
 type Fill struct {
 	OrderHeader
-	TradeID   uint64
-	Liquidity uint8
-	Price     types.Uint128
-	Qty       uint64
-	Fee       types.Int128
+	TradeID      uint64
+	Liquidity    uint8
+	Price        types.Uint128
+	Qty          uint64
+	Fee          types.Int128
+	PositionSide types.PositionSide
 }
 
 func (m *Fill) OETemplateID() uint16 { return TemplateFill }
 
 // Encode serializes Fill to SBE bytes.
 func (m *Fill) Encode() ([]byte, error) {
-	buf := allocMessage(TemplateFill, SchemaIDApp, SchemaVersionApp, 136)
+	buf := allocMessage(TemplateFill, SchemaIDApp, SchemaVersionApp, 137)
 	b := buf[HeaderLength:]
 	putOrderHeader(b, m.OrderHeader)
 	binary.LittleEndian.PutUint64(b[87:95], m.TradeID)
@@ -390,92 +397,105 @@ func (m *Fill) Encode() ([]byte, error) {
 	putTicks128(b, 96, m.Price)
 	binary.LittleEndian.PutUint64(b[112:120], m.Qty)
 	putQuanta128(b, 120, m.Fee)
+	b[136] = m.PositionSide.SBEUint8()
 	return buf, nil
 }
 
-// OrderDone (template 114, blockLength 89).
+// OrderDone (template 114, blockLength 102 in schema v5; 89 in v4).
 type OrderDone struct {
 	OrderHeader
 	Terminal     uint8
 	CancelReason uint8
+	ReqRef       uint64
+	ReqSession   uint32
+	PositionSide types.PositionSide
 }
 
 func (m *OrderDone) OETemplateID() uint16 { return TemplateOrderDone }
 
 // Encode serializes OrderDone to SBE bytes.
 func (m *OrderDone) Encode() ([]byte, error) {
-	buf := allocMessage(TemplateOrderDone, SchemaIDApp, SchemaVersionApp, 89)
+	buf := allocMessage(TemplateOrderDone, SchemaIDApp, SchemaVersionApp, 102)
 	b := buf[HeaderLength:]
 	putOrderHeader(b, m.OrderHeader)
 	b[87] = m.Terminal
 	b[88] = m.CancelReason
+	binary.LittleEndian.PutUint64(b[89:97], m.ReqRef)
+	binary.LittleEndian.PutUint32(b[97:101], m.ReqSession)
+	b[101] = m.PositionSide.SBEUint8()
 	return buf, nil
 }
 
-// OrderReplaced (template 115, blockLength 123).
+// OrderReplaced (template 115, blockLength 124 in schema v5; 123 in v4).
 type OrderReplaced struct {
 	OrderHeader
-	ReqRef     uint64
-	ReqSession uint32
-	Price      types.Uint128
-	Qty        uint64
+	ReqRef       uint64
+	ReqSession   uint32
+	Price        types.Uint128
+	Qty          uint64
+	PositionSide types.PositionSide
 }
 
 func (m *OrderReplaced) OETemplateID() uint16 { return TemplateOrderReplaced }
 
 // Encode serializes OrderReplaced to SBE bytes.
 func (m *OrderReplaced) Encode() ([]byte, error) {
-	buf := allocMessage(TemplateOrderReplaced, SchemaIDApp, SchemaVersionApp, 123)
+	buf := allocMessage(TemplateOrderReplaced, SchemaIDApp, SchemaVersionApp, 124)
 	b := buf[HeaderLength:]
 	putOrderHeader(b, m.OrderHeader)
 	binary.LittleEndian.PutUint64(b[87:95], m.ReqRef)
 	binary.LittleEndian.PutUint32(b[95:99], m.ReqSession)
 	putTicks128(b, 99, m.Price)
 	binary.LittleEndian.PutUint64(b[115:123], m.Qty)
+	b[123] = m.PositionSide.SBEUint8()
 	return buf, nil
 }
 
-// ReplaceRejected (template 116, blockLength 103).
+// ReplaceRejected (template 116, blockLength 104 in schema v5; 103 in v4).
 type ReplaceRejected struct {
 	OrderHeader
-	ReqRef     uint64
-	ReqSession uint32
-	Reason     types.ReasonCode
-	SubCode    uint16
+	ReqRef       uint64
+	ReqSession   uint32
+	Reason       types.ReasonCode
+	SubCode      uint16
+	PositionSide types.PositionSide
 }
 
 func (m *ReplaceRejected) OETemplateID() uint16 { return TemplateReplaceRejected }
 
 // Encode serializes ReplaceRejected to SBE bytes.
 func (m *ReplaceRejected) Encode() ([]byte, error) {
-	buf := allocMessage(TemplateReplaceRejected, SchemaIDApp, SchemaVersionApp, 103)
+	buf := allocMessage(TemplateReplaceRejected, SchemaIDApp, SchemaVersionApp, 104)
 	b := buf[HeaderLength:]
 	putOrderHeader(b, m.OrderHeader)
 	binary.LittleEndian.PutUint64(b[87:95], m.ReqRef)
 	binary.LittleEndian.PutUint32(b[95:99], m.ReqSession)
 	binary.LittleEndian.PutUint16(b[99:101], uint16(m.Reason))
 	binary.LittleEndian.PutUint16(b[101:103], m.SubCode)
+	b[103] = m.PositionSide.SBEUint8()
 	return buf, nil
 }
 
-// CancelRejected (template 117, blockLength 101).
+// CancelRejected (template 117, blockLength 102 in schema v5; 101 in v4).
 type CancelRejected struct {
 	OrderHeader
-	ReqRef     uint64
-	ReqSession uint32
-	Reason     types.ReasonCode
+	ReqRef       uint64
+	ReqSession   uint32
+	Reason       types.ReasonCode
+	PositionSide types.PositionSide
 }
 
 func (m *CancelRejected) OETemplateID() uint16 { return TemplateCancelRejected }
 
 // Encode serializes CancelRejected to SBE bytes.
 func (m *CancelRejected) Encode() ([]byte, error) {
-	buf := allocMessage(TemplateCancelRejected, SchemaIDApp, SchemaVersionApp, 101)
+	buf := allocMessage(TemplateCancelRejected, SchemaIDApp, SchemaVersionApp, 102)
 	b := buf[HeaderLength:]
 	putOrderHeader(b, m.OrderHeader)
 	binary.LittleEndian.PutUint64(b[87:95], m.ReqRef)
 	binary.LittleEndian.PutUint32(b[95:99], m.ReqSession)
 	binary.LittleEndian.PutUint16(b[99:101], uint16(m.Reason))
+	b[101] = m.PositionSide.SBEUint8()
 	return buf, nil
 }
 
@@ -553,22 +573,23 @@ func (m *SessionClosed) Encode() ([]byte, error) {
 	return buf, nil
 }
 
-// AdlClose (template 122, blockLength 71).
+// AdlClose (template 122, blockLength 72 in schema v5; 71 in v4).
 type AdlClose struct {
 	ReportHeader
-	Instrument uint32
-	Side       types.Side
-	Lots       uint64
-	Position   int64
-	Cash       types.Int128
-	AtMark     bool
+	Instrument   uint32
+	Side         types.Side
+	Lots         uint64
+	Position     int64
+	Cash         types.Int128
+	AtMark       bool
+	PositionSide types.PositionSide
 }
 
 func (m *AdlClose) OETemplateID() uint16 { return TemplateAdlClose }
 
 // Encode serializes AdlClose to SBE bytes.
 func (m *AdlClose) Encode() ([]byte, error) {
-	buf := allocMessage(TemplateAdlClose, SchemaIDApp, SchemaVersionApp, 71)
+	buf := allocMessage(TemplateAdlClose, SchemaIDApp, SchemaVersionApp, 72)
 	b := buf[HeaderLength:]
 	putReportHeader(b, m.ReportHeader)
 	binary.LittleEndian.PutUint32(b[33:37], m.Instrument)
@@ -579,6 +600,7 @@ func (m *AdlClose) Encode() ([]byte, error) {
 	if m.AtMark {
 		b[70] = 1
 	}
+	b[71] = m.PositionSide.SBEUint8()
 	return buf, nil
 }
 
@@ -615,7 +637,7 @@ func (m *OrderRunEnded) Encode() ([]byte, error) {
 	return buf, nil
 }
 
-// TriggerAccepted (template 125, blockLength 119).
+// TriggerAccepted (template 125, blockLength 120 in schema v5; 119 in v3/v4).
 type TriggerAccepted struct {
 	ReportHeader
 	ReqRef     uint64
@@ -634,14 +656,15 @@ type TriggerAccepted struct {
 	ReduceOnly bool
 	// OCO is a shared OCO group identifier across sibling trigger legs (0 if none).
 	// Manually cancelling one leg does not cancel the other leg.
-	OCO uint64
+	OCO          uint64
+	PositionSide types.PositionSide
 }
 
 func (m *TriggerAccepted) OETemplateID() uint16 { return TemplateTriggerAccepted }
 
 // Encode serializes TriggerAccepted to SBE bytes.
 func (m *TriggerAccepted) Encode() ([]byte, error) {
-	buf := allocMessage(TemplateTriggerAccepted, SchemaIDApp, SchemaVersionApp, 119)
+	buf := allocMessage(TemplateTriggerAccepted, SchemaIDApp, SchemaVersionApp, 120)
 	b := buf[HeaderLength:]
 	putReportHeader(b, m.ReportHeader)
 	binary.LittleEndian.PutUint64(b[33:41], m.ReqRef)
@@ -661,6 +684,7 @@ func (m *TriggerAccepted) Encode() ([]byte, error) {
 		b[110] = 1
 	}
 	binary.LittleEndian.PutUint64(b[111:119], m.OCO)
+	b[119] = m.PositionSide.SBEUint8()
 	return buf, nil
 }
 
@@ -785,6 +809,17 @@ func (m *MassCancelReport) Encode() ([]byte, error) {
 	return buf, nil
 }
 
+func decodePositionSideV5(hdr MessageHeader, b []byte, offset int) (types.PositionSide, error) {
+	if hdr.Version < 5 || len(b) <= offset {
+		return types.PositionSideNone, nil
+	}
+	ps, ok := types.PositionSideFromSBE(b[offset])
+	if !ok {
+		return "", fmt.Errorf("invalid sbe positionSide %d at offset %d", b[offset], offset)
+	}
+	return ps, nil
+}
+
 // DecodeOE decodes any SBE Order Entry message (schema 22617, templates 100..130).
 func DecodeOE(src []byte) (OEMessage, error) {
 	hdr, err := DecodeHeader(src)
@@ -863,23 +898,28 @@ func DecodeOE(src []byte) (OEMessage, error) {
 		return &ReportReplayRequest{From: binary.LittleEndian.Uint64(b[0:8])}, nil
 
 	case TemplatePlaceTrigger:
-		_, b, _, err := validateRootBlock(src, SchemaIDApp, TemplatePlaceTrigger, 66)
+		h, b, _, err := validateRootBlock(src, SchemaIDApp, TemplatePlaceTrigger, 66)
+		if err != nil {
+			return nil, err
+		}
+		ps, err := decodePositionSideV5(h, b, 66)
 		if err != nil {
 			return nil, err
 		}
 		return &PlaceTrigger{
-			ClOrdID:    binary.LittleEndian.Uint64(b[0:8]),
-			Instrument: binary.LittleEndian.Uint32(b[8:12]),
-			Side:       types.Side(b[12]),
-			Qty:        binary.LittleEndian.Uint64(b[13:21]),
-			Source:     types.TriggerSource(b[21]),
-			Op:         types.TriggerOp(b[22]),
-			Level:      getTicks128(b, 23),
-			OrdType:    types.OrdType(b[39]),
-			Price:      getTicks128(b, 40),
-			Tif:        types.Tif(b[56]),
-			ReduceOnly: b[57] != 0,
-			OCO:        binary.LittleEndian.Uint64(b[58:66]),
+			ClOrdID:      binary.LittleEndian.Uint64(b[0:8]),
+			Instrument:   binary.LittleEndian.Uint32(b[8:12]),
+			Side:         types.Side(b[12]),
+			Qty:          binary.LittleEndian.Uint64(b[13:21]),
+			Source:       types.TriggerSource(b[21]),
+			Op:           types.TriggerOp(b[22]),
+			Level:        getTicks128(b, 23),
+			OrdType:      types.OrdType(b[39]),
+			Price:        getTicks128(b, 40),
+			Tif:          types.Tif(b[56]),
+			ReduceOnly:   b[57] != 0,
+			OCO:          binary.LittleEndian.Uint64(b[58:66]),
+			PositionSide: ps,
 		}, nil
 
 	case TemplateCancelTrigger:
@@ -915,19 +955,28 @@ func DecodeOE(src []byte) (OEMessage, error) {
 		}, nil
 
 	case TemplateOrderAccepted:
-		_, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateOrderAccepted, 115)
+		h, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateOrderAccepted, 115)
+		if err != nil {
+			return nil, err
+		}
+		ps, err := decodePositionSideV5(h, b, 115)
 		if err != nil {
 			return nil, err
 		}
 		return &OrderAccepted{
-			OrderHeader: getOrderHeader(b),
-			ReqRef:      binary.LittleEndian.Uint64(b[87:95]),
-			ReqSession:  binary.LittleEndian.Uint32(b[95:99]),
-			Limit:       getTicks128(b, 99),
+			OrderHeader:  getOrderHeader(b),
+			ReqRef:       binary.LittleEndian.Uint64(b[87:95]),
+			ReqSession:   binary.LittleEndian.Uint32(b[95:99]),
+			Limit:        getTicks128(b, 99),
+			PositionSide: ps,
 		}, nil
 
 	case TemplateOrderRejected:
-		_, b, off, err := validateRootBlock(src, SchemaIDApp, TemplateOrderRejected, 103)
+		h, b, off, err := validateRootBlock(src, SchemaIDApp, TemplateOrderRejected, 103)
+		if err != nil {
+			return nil, err
+		}
+		ps, err := decodePositionSideV5(h, b, 103)
 		if err != nil {
 			return nil, err
 		}
@@ -936,75 +985,110 @@ func DecodeOE(src []byte) (OEMessage, error) {
 			return nil, err
 		}
 		return &OrderRejected{
-			OrderHeader: getOrderHeader(b),
-			ReqRef:      binary.LittleEndian.Uint64(b[87:95]),
-			ReqSession:  binary.LittleEndian.Uint32(b[95:99]),
-			Reason:      types.ReasonCode(binary.LittleEndian.Uint16(b[99:101])),
-			SubCode:     binary.LittleEndian.Uint16(b[101:103]),
-			Text:        string(txt),
+			OrderHeader:  getOrderHeader(b),
+			ReqRef:       binary.LittleEndian.Uint64(b[87:95]),
+			ReqSession:   binary.LittleEndian.Uint32(b[95:99]),
+			Reason:       types.ReasonCode(binary.LittleEndian.Uint16(b[99:101])),
+			SubCode:      binary.LittleEndian.Uint16(b[101:103]),
+			PositionSide: ps,
+			Text:         string(txt),
 		}, nil
 
 	case TemplateFill:
-		_, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateFill, 136)
+		h, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateFill, 136)
+		if err != nil {
+			return nil, err
+		}
+		ps, err := decodePositionSideV5(h, b, 136)
 		if err != nil {
 			return nil, err
 		}
 		return &Fill{
-			OrderHeader: getOrderHeader(b),
-			TradeID:     binary.LittleEndian.Uint64(b[87:95]),
-			Liquidity:   b[95],
-			Price:       getTicks128(b, 96),
-			Qty:         binary.LittleEndian.Uint64(b[112:120]),
-			Fee:         getQuanta128(b, 120),
+			OrderHeader:  getOrderHeader(b),
+			TradeID:      binary.LittleEndian.Uint64(b[87:95]),
+			Liquidity:    b[95],
+			Price:        getTicks128(b, 96),
+			Qty:          binary.LittleEndian.Uint64(b[112:120]),
+			Fee:          getQuanta128(b, 120),
+			PositionSide: ps,
 		}, nil
 
 	case TemplateOrderDone:
-		_, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateOrderDone, 89)
+		h, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateOrderDone, 89)
 		if err != nil {
 			return nil, err
 		}
-		return &OrderDone{
+		msg := &OrderDone{
 			OrderHeader:  getOrderHeader(b),
 			Terminal:     b[87],
 			CancelReason: b[88],
-		}, nil
+		}
+		if h.Version >= 5 {
+			if len(b) >= 97 {
+				msg.ReqRef = binary.LittleEndian.Uint64(b[89:97])
+			}
+			if len(b) >= 101 {
+				msg.ReqSession = binary.LittleEndian.Uint32(b[97:101])
+			}
+			ps, err := decodePositionSideV5(h, b, 101)
+			if err != nil {
+				return nil, err
+			}
+			msg.PositionSide = ps
+		}
+		return msg, nil
 
 	case TemplateOrderReplaced:
-		_, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateOrderReplaced, 123)
+		h, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateOrderReplaced, 123)
+		if err != nil {
+			return nil, err
+		}
+		ps, err := decodePositionSideV5(h, b, 123)
 		if err != nil {
 			return nil, err
 		}
 		return &OrderReplaced{
-			OrderHeader: getOrderHeader(b),
-			ReqRef:      binary.LittleEndian.Uint64(b[87:95]),
-			ReqSession:  binary.LittleEndian.Uint32(b[95:99]),
-			Price:       getTicks128(b, 99),
-			Qty:         binary.LittleEndian.Uint64(b[115:123]),
+			OrderHeader:  getOrderHeader(b),
+			ReqRef:       binary.LittleEndian.Uint64(b[87:95]),
+			ReqSession:   binary.LittleEndian.Uint32(b[95:99]),
+			Price:        getTicks128(b, 99),
+			Qty:          binary.LittleEndian.Uint64(b[115:123]),
+			PositionSide: ps,
 		}, nil
 
 	case TemplateReplaceRejected:
-		_, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateReplaceRejected, 103)
+		h, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateReplaceRejected, 103)
+		if err != nil {
+			return nil, err
+		}
+		ps, err := decodePositionSideV5(h, b, 103)
 		if err != nil {
 			return nil, err
 		}
 		return &ReplaceRejected{
-			OrderHeader: getOrderHeader(b),
-			ReqRef:      binary.LittleEndian.Uint64(b[87:95]),
-			ReqSession:  binary.LittleEndian.Uint32(b[95:99]),
-			Reason:      types.ReasonCode(binary.LittleEndian.Uint16(b[99:101])),
-			SubCode:     binary.LittleEndian.Uint16(b[101:103]),
+			OrderHeader:  getOrderHeader(b),
+			ReqRef:       binary.LittleEndian.Uint64(b[87:95]),
+			ReqSession:   binary.LittleEndian.Uint32(b[95:99]),
+			Reason:       types.ReasonCode(binary.LittleEndian.Uint16(b[99:101])),
+			SubCode:      binary.LittleEndian.Uint16(b[101:103]),
+			PositionSide: ps,
 		}, nil
 
 	case TemplateCancelRejected:
-		_, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateCancelRejected, 101)
+		h, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateCancelRejected, 101)
+		if err != nil {
+			return nil, err
+		}
+		ps, err := decodePositionSideV5(h, b, 101)
 		if err != nil {
 			return nil, err
 		}
 		return &CancelRejected{
-			OrderHeader: getOrderHeader(b),
-			ReqRef:      binary.LittleEndian.Uint64(b[87:95]),
-			ReqSession:  binary.LittleEndian.Uint32(b[95:99]),
-			Reason:      types.ReasonCode(binary.LittleEndian.Uint16(b[99:101])),
+			OrderHeader:  getOrderHeader(b),
+			ReqRef:       binary.LittleEndian.Uint64(b[87:95]),
+			ReqSession:   binary.LittleEndian.Uint32(b[95:99]),
+			Reason:       types.ReasonCode(binary.LittleEndian.Uint16(b[99:101])),
+			PositionSide: ps,
 		}, nil
 
 	case TemplateEdgeReject:
@@ -1054,7 +1138,11 @@ func DecodeOE(src []byte) (OEMessage, error) {
 		}, nil
 
 	case TemplateAdlClose:
-		_, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateAdlClose, 71)
+		h, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateAdlClose, 71)
+		if err != nil {
+			return nil, err
+		}
+		ps, err := decodePositionSideV5(h, b, 71)
 		if err != nil {
 			return nil, err
 		}
@@ -1066,6 +1154,7 @@ func DecodeOE(src []byte) (OEMessage, error) {
 			Position:     int64(binary.LittleEndian.Uint64(b[46:54])),
 			Cash:         getQuanta128(b, 54),
 			AtMark:       b[70] != 0,
+			PositionSide: ps,
 		}, nil
 
 	case TemplateLiquidationStatus:
@@ -1087,7 +1176,11 @@ func DecodeOE(src []byte) (OEMessage, error) {
 		return &OrderRunEnded{FeedSeq: binary.LittleEndian.Uint64(b[0:8])}, nil
 
 	case TemplateTriggerAccepted:
-		_, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateTriggerAccepted, 119)
+		h, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateTriggerAccepted, 119)
+		if err != nil {
+			return nil, err
+		}
+		ps, err := decodePositionSideV5(h, b, 119)
 		if err != nil {
 			return nil, err
 		}
@@ -1108,6 +1201,7 @@ func DecodeOE(src []byte) (OEMessage, error) {
 			Tif:          types.Tif(b[109]),
 			ReduceOnly:   b[110] != 0,
 			OCO:          binary.LittleEndian.Uint64(b[111:119]),
+			PositionSide: ps,
 		}, nil
 
 	case TemplateTriggerRejected:

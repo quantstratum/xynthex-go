@@ -398,19 +398,20 @@ type IndexAnswer struct {
 
 // TriggerRow is an open trigger returned by GET /api/v1/triggers.
 type TriggerRow struct {
-	TriggerID  types.U64     `json:"triggerId"`
-	ClOrdID    types.U64     `json:"clOrdId"`
-	Session    uint32        `json:"session"`
-	Instrument uint32        `json:"instrument"`
-	Side       string        `json:"side"`
-	Qty        types.U64     `json:"qty"`
-	Source     string        `json:"source"`
-	Op         string        `json:"op"`
-	Level      types.Uint128 `json:"level"`
-	OrdType    string        `json:"ordType"`
-	Price      types.Uint128 `json:"price"`
-	Tif        string        `json:"tif"`
-	ReduceOnly bool          `json:"reduceOnly"`
+	TriggerID    types.U64          `json:"triggerId"`
+	ClOrdID      types.U64          `json:"clOrdId"`
+	Session      uint32             `json:"session"`
+	Instrument   uint32             `json:"instrument"`
+	Side         string             `json:"side"`
+	PositionSide types.PositionSide `json:"positionSide,omitempty"`
+	Qty          types.U64          `json:"qty"`
+	Source       string             `json:"source"`
+	Op           string             `json:"op"`
+	Level        types.Uint128      `json:"level"`
+	OrdType      string             `json:"ordType"`
+	Price        types.Uint128      `json:"price"`
+	Tif          string             `json:"tif"`
+	ReduceOnly   bool               `json:"reduceOnly"`
 	// OCO is a shared OCO group identifier across sibling trigger legs (0 if none).
 	// Manually cancelling one leg does not cancel the other leg.
 	OCO types.U64 `json:"oco"`
@@ -443,15 +444,16 @@ type CandleQuery struct {
 
 // OpenOrder is an active resting order returned by order endpoints.
 type OpenOrder struct {
-	OrderID    types.U64     `json:"orderId"`
-	ClOrdID    types.U64     `json:"clOrdId"`
-	Session    uint32        `json:"session"`
-	Instrument uint32        `json:"instrument"`
-	Side       string        `json:"side"`
-	Price      types.Uint128 `json:"price"`
-	Leaves     types.U64     `json:"leaves"`
-	CumQty     types.U64     `json:"cumQty"`
-	Status     string        `json:"status"`
+	OrderID      types.U64          `json:"orderId"`
+	ClOrdID      types.U64          `json:"clOrdId"`
+	Session      uint32             `json:"session"`
+	Instrument   uint32             `json:"instrument"`
+	Side         string             `json:"side"`
+	PositionSide types.PositionSide `json:"positionSide,omitempty"`
+	Price        types.Uint128      `json:"price"`
+	Leaves       types.U64          `json:"leaves"`
+	CumQty       types.U64          `json:"cumQty"`
+	Status       string             `json:"status"`
 }
 
 // OrdersAnswer is returned by GET /api/v1/orders.
@@ -461,16 +463,17 @@ type OrdersAnswer struct {
 
 // NewOrderBody is the request body for POST /api/v1/orders.
 type NewOrderBody struct {
-	ClOrdID    types.U64      `json:"clOrdId"`
-	Instrument *uint32        `json:"instrument,omitempty"`
-	Symbol     string         `json:"symbol,omitempty"`
-	Side       string         `json:"side"`
-	Qty        types.U64      `json:"qty"`
-	OrdType    string         `json:"ordType"`
-	Price      *types.Uint128 `json:"price,omitempty"`
-	Tif        string         `json:"tif,omitempty"`
-	PostOnly   bool           `json:"postOnly,omitempty"`
-	ReduceOnly bool           `json:"reduceOnly,omitempty"`
+	ClOrdID      types.U64          `json:"clOrdId"`
+	Instrument   *uint32            `json:"instrument,omitempty"`
+	Symbol       string             `json:"symbol,omitempty"`
+	Side         string             `json:"side"`
+	Qty          types.U64          `json:"qty"`
+	OrdType      string             `json:"ordType"`
+	Price        *types.Uint128     `json:"price,omitempty"`
+	Tif          string             `json:"tif,omitempty"`
+	PostOnly     bool               `json:"postOnly,omitempty"`
+	ReduceOnly   bool               `json:"reduceOnly,omitempty"`
+	PositionSide types.PositionSide `json:"positionSide,omitempty"`
 }
 
 // ReplaceBody is the request body for PUT /api/v1/orders/{orderId} and PUT /api/v1/client-orders/{clOrdId}.
@@ -488,17 +491,18 @@ type MassCancelQuery struct {
 
 // OrderAnswer is returned by POST/PUT/DELETE order and trigger endpoints (HTTP 200 or 202).
 type OrderAnswer struct {
-	Outcome   string            `json:"outcome"`
-	Reason    string            `json:"reason,omitempty"`
-	Param     string            `json:"param,omitempty"`
-	Detail    string            `json:"detail,omitempty"`
-	OrderID   *types.U64        `json:"orderId,omitempty"`
-	ClOrdID   *types.U64        `json:"clOrdId,omitempty"`
-	TriggerID *types.U64        `json:"triggerId,omitempty"`
-	Status    string            `json:"status,omitempty"`
-	CumQty    *types.U64        `json:"cumQty,omitempty"`
-	Leaves    *types.U64        `json:"leaves,omitempty"`
-	Reports   []json.RawMessage `json:"reports"`
+	Outcome      string             `json:"outcome"`
+	Reason       string             `json:"reason,omitempty"`
+	Param        string             `json:"param,omitempty"`
+	Detail       string             `json:"detail,omitempty"`
+	OrderID      *types.U64         `json:"orderId,omitempty"`
+	ClOrdID      *types.U64         `json:"clOrdId,omitempty"`
+	TriggerID    *types.U64         `json:"triggerId,omitempty"`
+	PositionSide types.PositionSide `json:"positionSide,omitempty"`
+	Status       string             `json:"status,omitempty"`
+	CumQty       *types.U64         `json:"cumQty,omitempty"`
+	Leaves       *types.U64         `json:"leaves,omitempty"`
+	Reports      []json.RawMessage  `json:"reports"`
 }
 
 // MassCancelAnswer is returned by DELETE /api/v1/orders (HTTP 200 or 202).
@@ -533,7 +537,8 @@ type PlaceTriggerBody struct {
 	ReduceOnly bool           `json:"reduceOnly,omitempty"`
 	// OCO is a shared OCO group identifier across sibling trigger legs (nil or 0 if none).
 	// Manually cancelling one leg does not cancel the other leg.
-	OCO *types.U64 `json:"oco,omitempty"`
+	OCO          *types.U64         `json:"oco,omitempty"`
+	PositionSide types.PositionSide `json:"positionSide,omitempty"`
 }
 
 // FillsQuery carries optional query parameters for GET /api/v1/fills.
@@ -597,13 +602,14 @@ type Liquidation struct {
 
 // SettledRow describes a settled expiry position row for the account.
 type SettledRow struct {
-	Seq        types.U64    `json:"seq"`
-	T          types.U64    `json:"t"`
-	Instrument uint32       `json:"instrument"`
-	Lots       types.I64    `json:"lots"`
-	Price      string       `json:"price"`
-	Cash       types.Int128 `json:"cash"`
-	AtRunStart string       `json:"atRunStart,omitempty"`
+	Seq          types.U64          `json:"seq"`
+	T            types.U64          `json:"t"`
+	Instrument   uint32             `json:"instrument"`
+	PositionSide types.PositionSide `json:"positionSide,omitempty"`
+	Lots         types.I64          `json:"lots"`
+	Price        string             `json:"price"`
+	Cash         types.Int128       `json:"cash"`
+	AtRunStart   string             `json:"atRunStart,omitempty"`
 }
 
 // Greeks holds first- and second-order option sensitivities as exact decimal strings.
@@ -633,19 +639,20 @@ type UnderlyingGreeks struct {
 
 // PositionView represents a single open account position with optional mark, margin, and Greeks.
 type PositionView struct {
-	PositionID string          `json:"positionId"`
-	Instrument uint32          `json:"instrument"`
-	Lots       types.I64       `json:"lots"`
-	Basis      types.Int128    `json:"basis"`
-	Realised   types.Int128    `json:"realised"`
-	Fees       types.Int128    `json:"fees"`
-	Funding    types.Int128    `json:"funding"`
-	EntryPrice *string         `json:"entryPrice,omitempty"`
-	Mark       *string         `json:"mark,omitempty"`
-	UPnL       *types.Int128   `json:"upnl,omitempty"`
-	IM         *types.Int128   `json:"im,omitempty"`
-	MM         *types.Int128   `json:"mm,omitempty"`
-	Greeks     *PositionGreeks `json:"greeks,omitempty"`
+	PositionID   string             `json:"positionId"`
+	Instrument   uint32             `json:"instrument"`
+	PositionSide types.PositionSide `json:"positionSide,omitempty"`
+	Lots         types.I64          `json:"lots"`
+	Basis        types.Int128       `json:"basis"`
+	Realised     types.Int128       `json:"realised"`
+	Fees         types.Int128       `json:"fees"`
+	Funding      types.Int128       `json:"funding"`
+	EntryPrice   *string            `json:"entryPrice,omitempty"`
+	Mark         *string            `json:"mark,omitempty"`
+	UPnL         *types.Int128      `json:"upnl,omitempty"`
+	IM           *types.Int128      `json:"im,omitempty"`
+	MM           *types.Int128      `json:"mm,omitempty"`
+	Greeks       *PositionGreeks    `json:"greeks,omitempty"`
 }
 
 // AccountPreviousRun summarizes realised PnL, fees, and funding from the previous run.
@@ -656,10 +663,16 @@ type AccountPreviousRun struct {
 	Funding  types.Int128 `json:"funding"`
 }
 
+// PositionModeBody is the request and response body for GET and PUT /api/v1/account/position-mode.
+type PositionModeBody struct {
+	Mode types.PositionMode `json:"mode"`
+}
+
 // AccountAnswer is returned by GET /api/v1/account.
 type AccountAnswer struct {
 	Seq           types.U64           `json:"seq"`
 	T             types.U64           `json:"t"`
+	PositionMode  types.PositionMode  `json:"positionMode,omitempty"`
 	PositionCount uint64              `json:"positionCount"`
 	Collateral    *CollateralTotals   `json:"collateral"`
 	Liquidation   *Liquidation        `json:"liquidation"`
