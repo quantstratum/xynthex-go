@@ -285,6 +285,13 @@ func (t *RestTrader) submitCloseTickets(ctx context.Context, tickets []CloseOrde
 // ClosePosition fetches the current position and instrument metadata for
 // instrumentID, plans reduce-only market close order(s), and submits them
 // over REST (omitting tif and price on market orders).
+//
+// In hedge mode, if more than one open leg exists for instrumentID and
+// opts.PositionSide is empty, ClosePosition returns an error wrapping
+// ErrAmbiguousPositionSide naming the instrument and asking for position_side,
+// and sends no order. When only one leg is open (or in one-way mode), calling
+// without opts.PositionSide closes that leg. To close all open legs on purpose,
+// use CloseAllPositions.
 func (t *RestTrader) ClosePosition(ctx context.Context, instrumentID uint32, opts CloseOptions) (*ClosePositionResult, error) {
 	if err := t.checkClient(); err != nil {
 		return nil, err
@@ -298,47 +305,22 @@ func (t *RestTrader) ClosePosition(ctx context.Context, instrumentID uint32, opt
 		return nil, err
 	}
 
-	var matched []Position
-	for _, p := range positions {
-		if p.Instrument != instrumentID {
-			continue
-		}
-		if opts.PositionSide != "" && p.PositionSide != opts.PositionSide {
-			continue
-		}
-		matched = append(matched, p)
-	}
 	var metaPtr *InstrumentMeta
 	if m, ok := metaMap[instrumentID]; ok {
 		metaCopy := m
 		metaPtr = &metaCopy
 	}
 
-	if len(matched) == 0 {
-		pos := Position{Instrument: instrumentID, PositionSide: opts.PositionSide, Lots: 0}
-		_, skipped := PlanClosePosition(pos, metaPtr, opts.SplitOversize)
+	tickets, skipped, err := PlanCloseInstrument(instrumentID, positions, metaPtr, opts)
+	if err != nil {
+		return nil, err
+	}
+	if skipped != nil {
 		return &ClosePositionResult{Skipped: skipped}, nil
-	}
-
-	var tickets []CloseOrderTicket
-	var firstSkipped *SkippedPosition
-	for _, pos := range matched {
-		legTickets, skipped := PlanClosePosition(pos, metaPtr, opts.SplitOversize)
-		if skipped != nil {
-			if firstSkipped == nil {
-				firstSkipped = skipped
-			}
-			continue
-		}
-		tickets = append(tickets, legTickets...)
-	}
-	if len(tickets) == 0 {
-		return &ClosePositionResult{Skipped: firstSkipped}, nil
 	}
 	sent, failures := t.submitCloseTickets(ctx, tickets)
 	return &ClosePositionResult{
 		Sent:     sent,
-		Skipped:  firstSkipped,
 		Failures: failures,
 	}, nil
 }

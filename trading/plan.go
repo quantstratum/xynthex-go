@@ -28,13 +28,14 @@ import (
 
 // Validation errors returned by planners and composite trading actions.
 var (
-	ErrNilClient        = errors.New("trading: nil client")
-	ErrZeroPosition     = errors.New("trading: no position to protect")
-	ErrMissingTpSl      = errors.New("trading: at least one of take profit or stop loss level is required")
-	ErrZeroTriggerLevel = errors.New("trading: trigger level must be greater than zero")
-	ErrInvalidQty       = errors.New("trading: invalid trigger quantity")
-	ErrInvalidGroupSize = errors.New("trading: trigger group must have 1 or 2 legs")
-	ErrNotReduceOnly    = errors.New("trading: all replacement triggers must be reduce-only")
+	ErrNilClient             = errors.New("trading: nil client")
+	ErrZeroPosition          = errors.New("trading: no position to protect")
+	ErrMissingTpSl           = errors.New("trading: at least one of take profit or stop loss level is required")
+	ErrZeroTriggerLevel      = errors.New("trading: trigger level must be greater than zero")
+	ErrInvalidQty            = errors.New("trading: invalid trigger quantity")
+	ErrInvalidGroupSize      = errors.New("trading: trigger group must have 1 or 2 legs")
+	ErrNotReduceOnly         = errors.New("trading: all replacement triggers must be reduce-only")
+	ErrAmbiguousPositionSide = errors.New("trading: ambiguous position_side")
 )
 
 // PositionKey uniquely identifies a position leg in both one-way and hedge modes.
@@ -414,6 +415,44 @@ func PlanClosePosition(pos Position, meta *InstrumentMeta, splitOversize bool) (
 			ReduceOnly:   true,
 		},
 	}, nil
+}
+
+// PlanCloseInstrument selects the single open position for instrumentID from
+// positions (filtered by opts.PositionSide when non-empty) and plans its
+// reduce-only market close order(s).
+//
+// In hedge mode, if more than one open leg (Lots != 0) exists for instrumentID
+// and opts.PositionSide is empty, PlanCloseInstrument returns an error wrapping
+// ErrAmbiguousPositionSide naming the instrument and asking for position_side,
+// with no tickets. When only one leg is open (or in one-way mode), calling
+// without opts.PositionSide plans the close for that leg.
+func PlanCloseInstrument(instrumentID uint32, positions []Position, meta *InstrumentMeta, opts CloseOptions) ([]CloseOrderTicket, *SkippedPosition, error) {
+	var open []Position
+	for _, p := range positions {
+		if p.Instrument != instrumentID {
+			continue
+		}
+		if opts.PositionSide != "" && p.PositionSide != opts.PositionSide {
+			continue
+		}
+		if p.Lots != 0 {
+			open = append(open, p)
+		}
+	}
+	if opts.PositionSide == "" && len(open) > 1 {
+		instLabel := fmt.Sprintf("%d", instrumentID)
+		if meta != nil && meta.Symbol != "" {
+			instLabel = meta.Symbol
+		}
+		return nil, nil, fmt.Errorf("%w: multiple hedge legs open for instrument %s; specify position_side", ErrAmbiguousPositionSide, instLabel)
+	}
+	if len(open) == 0 {
+		pos := Position{Instrument: instrumentID, PositionSide: opts.PositionSide, Lots: 0}
+		_, skipped := PlanClosePosition(pos, meta, opts.SplitOversize)
+		return nil, skipped, nil
+	}
+	tickets, skipped := PlanClosePosition(open[0], meta, opts.SplitOversize)
+	return tickets, skipped, nil
 }
 
 // PlanCloseAll plans reduce-only market close orders across a slice of

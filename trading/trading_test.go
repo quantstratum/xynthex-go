@@ -992,7 +992,8 @@ func TestHedgeModePlanningAndExecution(t *testing.T) {
 		t.Fatalf("expected positionSide=short on both TP/SL tickets: %+v", tpslTickets)
 	}
 
-	// 4. RestTrader propagates positionSide on ClosePosition (both legs and single leg) and PlaceTpSl.
+	// 4. RestTrader requires positionSide when both hedge legs are open on ClosePosition,
+	// closes a single named leg, closes both on CloseAllPositions, and propagates positionSide on PlaceTpSl.
 	var mu sync.Mutex
 	var gotOrders []rest.NewOrderBody
 	var gotTriggers []rest.PlaceTriggerBody
@@ -1025,15 +1026,37 @@ func TestHedgeModePlanningAndExecution(t *testing.T) {
 
 	rc := rest.NewClient(rest.WithBaseURL(srv.URL), rest.WithHTTPClient(srv.Client()))
 	trader := NewRestTrader(rc, 500)
-	closeRes, err := trader.ClosePosition(context.Background(), 2, CloseOptions{})
-	if err != nil {
-		t.Fatalf("RestTrader.ClosePosition: %v", err)
+
+	// Calling ClosePosition without PositionSide when both legs are open must fail and send no order.
+	if res, err := trader.ClosePosition(context.Background(), 2, CloseOptions{}); !errors.Is(err, ErrAmbiguousPositionSide) || res != nil {
+		t.Fatalf("expected ErrAmbiguousPositionSide and nil result, got res=%+v err=%v", res, err)
 	}
-	if len(closeRes.Sent) != 2 || len(gotOrders) != 2 {
-		t.Fatalf("expected 2 close orders for both hedge legs, got sent=%d orders=%d", len(closeRes.Sent), len(gotOrders))
+	if len(gotOrders) != 0 {
+		t.Fatalf("expected 0 orders on ambiguous ClosePosition, got %d", len(gotOrders))
+	}
+
+	// Naming a single leg closes only that leg.
+	closeLongRes, err := trader.ClosePosition(context.Background(), 2, CloseOptions{PositionSide: types.PositionSideLong})
+	if err != nil {
+		t.Fatalf("RestTrader.ClosePosition(long): %v", err)
+	}
+	if len(closeLongRes.Sent) != 1 || len(gotOrders) != 1 || gotOrders[0].PositionSide != types.PositionSideLong {
+		t.Fatalf("unexpected single-leg REST ClosePosition: res=%+v orders=%+v", closeLongRes, gotOrders)
+	}
+
+	// CloseAllPositions still closes both legs on purpose.
+	mu.Lock()
+	gotOrders = nil
+	mu.Unlock()
+	closeAllRes, err := trader.CloseAllPositions(context.Background(), CloseOptions{})
+	if err != nil {
+		t.Fatalf("RestTrader.CloseAllPositions: %v", err)
+	}
+	if len(closeAllRes.Sent) != 2 || len(gotOrders) != 2 {
+		t.Fatalf("expected 2 close orders from CloseAllPositions, got sent=%d orders=%d", len(closeAllRes.Sent), len(gotOrders))
 	}
 	if gotOrders[0].PositionSide != types.PositionSideLong || gotOrders[1].PositionSide != types.PositionSideShort {
-		t.Fatalf("unexpected REST order positionSides: %+v", gotOrders)
+		t.Fatalf("unexpected REST CloseAllPositions positionSides: %+v", gotOrders)
 	}
 
 	tpRes, err := trader.PlaceTpSl(context.Background(), TpSlRequest{
@@ -1045,4 +1068,270 @@ func TestHedgeModePlanningAndExecution(t *testing.T) {
 	if err != nil || len(tpRes.Placed) != 1 || len(gotTriggers) != 1 || gotTriggers[0].PositionSide != types.PositionSideLong {
 		t.Fatalf("unexpected RestTrader.PlaceTpSl: res=%+v err=%v triggers=%+v", tpRes, err, gotTriggers)
 	}
+}
+
+func TestRestTraderClosePositionHedgeAmbiguity(t *testing.T) {
+	var mu sync.Mutex
+	longLots := int64(3)
+	shortLots := int64(-2)
+	var gotOrders []rest.NewOrderBody
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/positions":
+			mu.Lock()
+			l, s := longLots, shortLots
+			mu.Unlock()
+			var parts []string
+			if l != 0 {
+				parts = append(parts, fmt.Sprintf(`{"positionId":"2:long","instrument":2,"positionSide":"long","lots":"%d","basis":"0","realised":"0","fees":"0","funding":"0"}`, l))
+			}
+			if s != 0 {
+				parts = append(parts, fmt.Sprintf(`{"positionId":"2:short","instrument":2,"positionSide":"short","lots":"%d","basis":"0","realised":"0","fees":"0","funding":"0"}`, s))
+			}
+			_, _ = fmt.Fprintf(w, `{"seq":"1","t":"1","positions":[%s],"next":null}`, strings.Join(parts, ","))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/instruments":
+			_, _ = w.Write([]byte(`{"defSeq":"1","instruments":[{"instrument":2,"symbol":"XYZ-PERP","kind":"perpetual","minQty":"1","maxQty":"100"}],"feedSeq":"1","releaseT":"1"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/orders":
+			var body rest.NewOrderBody
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			gotOrders = append(gotOrders, body)
+			switch body.PositionSide {
+			case types.PositionSideLong:
+				if body.Side == types.SideSell.WSString() {
+					longLots -= int64(body.Qty)
+				}
+			case types.PositionSideShort:
+				if body.Side == types.SideBuy.WSString() {
+					shortLots += int64(body.Qty)
+				}
+			}
+			oid := 700 + len(gotOrders)
+			mu.Unlock()
+			_, _ = fmt.Fprintf(w, `{"outcome":"accepted","orderId":"%d","status":"filled","reports":[]}`, oid)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	rc := rest.NewClient(rest.WithBaseURL(srv.URL), rest.WithHTTPClient(srv.Client()))
+	trader := NewRestTrader(rc, 100)
+	ctx := context.Background()
+
+	// 1. Both legs open (long 3, short -2) in XYZ-PERP: calling without a leg errors and sends no order.
+	res, err := trader.ClosePosition(ctx, 2, CloseOptions{})
+	if err == nil {
+		t.Fatalf("expected error when both hedge legs are open, got res=%+v", res)
+	}
+	if !errors.Is(err, ErrAmbiguousPositionSide) {
+		t.Fatalf("expected ErrAmbiguousPositionSide, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "XYZ-PERP") || !strings.Contains(err.Error(), "position_side") {
+		t.Fatalf("error must name instrument and ask for position_side, got %q", err.Error())
+	}
+	mu.Lock()
+	if len(gotOrders) != 0 || longLots != 3 || shortLots != -2 {
+		mu.Unlock()
+		t.Fatalf("expected no orders and unchanged positions (long=3, short=-2), got orders=%d long=%d short=%d", len(gotOrders), longLots, shortLots)
+	}
+	mu.Unlock()
+
+	// 2. Same call with long leg named closes long only; short stays at 2 (-2).
+	res, err = trader.ClosePosition(ctx, 2, CloseOptions{PositionSide: types.PositionSideLong})
+	if err != nil {
+		t.Fatalf("ClosePosition(long) err: %v", err)
+	}
+	if len(res.Sent) != 1 || res.Sent[0].Ticket.Side != types.SideSell || res.Sent[0].Ticket.Qty != 3 || res.Sent[0].Ticket.PositionSide != types.PositionSideLong {
+		t.Fatalf("unexpected ClosePosition(long) result: %+v", res)
+	}
+	mu.Lock()
+	if len(gotOrders) != 1 || longLots != 0 || shortLots != -2 {
+		mu.Unlock()
+		t.Fatalf("expected long=0 and short=-2 after closing long, got orders=%d long=%d short=%d", len(gotOrders), longLots, shortLots)
+	}
+	mu.Unlock()
+
+	// 3. With only one leg open (short -2), calling without a leg closes it.
+	res, err = trader.ClosePosition(ctx, 2, CloseOptions{})
+	if err != nil {
+		t.Fatalf("ClosePosition(single remaining leg) err: %v", err)
+	}
+	if len(res.Sent) != 1 || res.Sent[0].Ticket.Side != types.SideBuy || res.Sent[0].Ticket.Qty != 2 || res.Sent[0].Ticket.PositionSide != types.PositionSideShort {
+		t.Fatalf("unexpected ClosePosition(single leg) result: %+v", res)
+	}
+	mu.Lock()
+	if len(gotOrders) != 2 || longLots != 0 || shortLots != 0 {
+		mu.Unlock()
+		t.Fatalf("expected both positions flat after closing sole remaining leg, got orders=%d long=%d short=%d", len(gotOrders), longLots, shortLots)
+	}
+	mu.Unlock()
+}
+
+func TestWsTraderClosePositionHedgeAmbiguity(t *testing.T) {
+	var mu sync.Mutex
+	var received []map[string]any
+	longLots := int64(3)
+	shortLots := int64(-2)
+
+	client, cleanup := startMockWsServer(t, func(ctx context.Context, conn *websocket.Conn) {
+		for {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			var frame map[string]any
+			if err := json.Unmarshal(data, &frame); err != nil {
+				return
+			}
+			mu.Lock()
+			received = append(received, frame)
+			if frame["type"] == "newOrder" {
+				ps, _ := frame["positionSide"].(string)
+				side, _ := frame["side"].(string)
+				qtyStr, _ := frame["qty"].(string)
+				var qty int64
+				_, _ = fmt.Sscanf(qtyStr, "%d", &qty)
+				switch types.PositionSide(ps) {
+				case types.PositionSideLong:
+					if side == types.SideSell.WSString() {
+						longLots -= qty
+					}
+				case types.PositionSideShort:
+					if side == types.SideBuy.WSString() {
+						shortLots += qty
+					}
+				}
+			}
+			oid := 900 + len(received)
+			mu.Unlock()
+
+			if frame["type"] == "newOrder" {
+				reqID, _ := frame["reqId"].(string)
+				clOrdID, _ := frame["clOrdId"].(string)
+				side, _ := frame["side"].(string)
+				resp := fmt.Sprintf(`{"type":"orderAccepted","acctSeq":"1","seq":"1","index":0,"t":"1","session":7,"replayed":false,"orderId":"%d","clOrdId":%q,"instrument":2,"side":%q,"cumQty":"0","cumCash":"0","leaves":"0","status":"filled","reqRef":%q,"reqSession":7,"limit":"0"}`, oid, clOrdID, side, reqID)
+				_ = conn.Write(ctx, websocket.MessageText, []byte(resp))
+			}
+		}
+	})
+	defer cleanup()
+
+	trader := NewWsTrader(client, &WsTraderOptions{StartReqID: 1, StartClOrdID: 100})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	meta := InstrumentMeta{Instrument: 2, Symbol: "XYZ-PERP", Kind: "perpetual", MinQty: 1, MaxQty: 100}
+	snapshotPositions := func() []Position {
+		mu.Lock()
+		defer mu.Unlock()
+		var out []Position
+		if longLots != 0 {
+			out = append(out, Position{PositionID: "2:long", Instrument: 2, PositionSide: types.PositionSideLong, Lots: longLots})
+		}
+		if shortLots != 0 {
+			out = append(out, Position{PositionID: "2:short", Instrument: 2, PositionSide: types.PositionSideShort, Lots: shortLots})
+		}
+		return out
+	}
+
+	// 1. Both legs open (long 3, short -2) in XYZ-PERP: calling without a leg errors and sends no order.
+	res, err := trader.CloseInstrumentPosition(ctx, 2, snapshotPositions(), &meta, CloseOptions{})
+	if err == nil {
+		t.Fatalf("expected error when both hedge legs are open over WS, got res=%+v", res)
+	}
+	if !errors.Is(err, ErrAmbiguousPositionSide) {
+		t.Fatalf("expected ErrAmbiguousPositionSide, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "XYZ-PERP") || !strings.Contains(err.Error(), "position_side") {
+		t.Fatalf("error must name instrument and ask for position_side, got %q", err.Error())
+	}
+	mu.Lock()
+	if len(received) != 0 || longLots != 3 || shortLots != -2 {
+		mu.Unlock()
+		t.Fatalf("expected no WS frames and unchanged positions (long=3, short=-2), got frames=%d long=%d short=%d", len(received), longLots, shortLots)
+	}
+	mu.Unlock()
+
+	// 2. Same call with long leg named closes long only; short stays at 2 (-2).
+	res, err = trader.CloseInstrumentPosition(ctx, 2, snapshotPositions(), &meta, CloseOptions{PositionSide: types.PositionSideLong})
+	if err != nil {
+		t.Fatalf("WsTrader.CloseInstrumentPosition(long) err: %v", err)
+	}
+	if len(res.Sent) != 1 || res.Sent[0].Ticket.Side != types.SideSell || res.Sent[0].Ticket.Qty != 3 || res.Sent[0].Ticket.PositionSide != types.PositionSideLong {
+		t.Fatalf("unexpected WS CloseInstrumentPosition(long) result: %+v", res)
+	}
+	mu.Lock()
+	if len(received) != 1 || received[0]["positionSide"] != "long" || longLots != 0 || shortLots != -2 {
+		mu.Unlock()
+		t.Fatalf("expected long=0 and short=-2 after WS closing long, got frames=%d long=%d short=%d", len(received), longLots, shortLots)
+	}
+	mu.Unlock()
+
+	// 3. With only one leg open (short -2), calling without a leg closes it.
+	res, err = trader.CloseInstrumentPosition(ctx, 2, snapshotPositions(), &meta, CloseOptions{})
+	if err != nil {
+		t.Fatalf("WsTrader.CloseInstrumentPosition(single remaining leg) err: %v", err)
+	}
+	if len(res.Sent) != 1 || res.Sent[0].Ticket.Side != types.SideBuy || res.Sent[0].Ticket.Qty != 2 || res.Sent[0].Ticket.PositionSide != types.PositionSideShort {
+		t.Fatalf("unexpected WS CloseInstrumentPosition(single leg) result: %+v", res)
+	}
+	mu.Lock()
+	if len(received) != 2 || received[1]["positionSide"] != "short" || longLots != 0 || shortLots != 0 {
+		mu.Unlock()
+		t.Fatalf("expected both positions flat after WS closing sole remaining leg, got frames=%d long=%d short=%d", len(received), longLots, shortLots)
+	}
+	mu.Unlock()
+
+	// 4. WsTrader.ClosePosition with mismatched opts.PositionSide skips without sending an order.
+	skipRes, err := trader.ClosePosition(ctx, Position{Instrument: 2, PositionSide: types.PositionSideShort, Lots: -2}, &meta, CloseOptions{PositionSide: types.PositionSideLong})
+	if err != nil {
+		t.Fatalf("WsTrader.ClosePosition mismatch err: %v", err)
+	}
+	if skipRes.Skipped == nil || skipRes.Skipped.Reason != CloseSkipFlatPosition || len(skipRes.Sent) != 0 {
+		t.Fatalf("expected flat skip on mismatched PositionSide, got %+v", skipRes)
+	}
+	mu.Lock()
+	if len(received) != 2 {
+		mu.Unlock()
+		t.Fatalf("expected no extra WS order on mismatched PositionSide, got %d frames", len(received))
+	}
+	mu.Unlock()
+}
+
+func TestPlanCloseInstrumentEdgeCases(t *testing.T) {
+	meta := InstrumentMeta{Instrument: 2, Symbol: "XYZ-PERP", Kind: "perpetual", MinQty: 1, MaxQty: 100}
+
+	t.Run("one open leg and one flat leg closes open leg without position_side", func(t *testing.T) {
+		positions := []Position{
+			{Instrument: 2, PositionSide: types.PositionSideLong, Lots: 3},
+			{Instrument: 2, PositionSide: types.PositionSideShort, Lots: 0},
+		}
+		tickets, skipped, err := PlanCloseInstrument(2, positions, &meta, CloseOptions{})
+		if err != nil || skipped != nil {
+			t.Fatalf("expected ticket, got skipped=%+v err=%v", skipped, err)
+		}
+		if len(tickets) != 1 || tickets[0].Side != types.SideSell || tickets[0].Qty != 3 || tickets[0].PositionSide != types.PositionSideLong {
+			t.Fatalf("unexpected tickets: %+v", tickets)
+		}
+	})
+
+	t.Run("both legs open without meta falls back to numeric instrument id", func(t *testing.T) {
+		positions := []Position{
+			{Instrument: 42, PositionSide: types.PositionSideLong, Lots: 3},
+			{Instrument: 42, PositionSide: types.PositionSideShort, Lots: -2},
+		}
+		_, _, err := PlanCloseInstrument(42, positions, nil, CloseOptions{})
+		if !errors.Is(err, ErrAmbiguousPositionSide) {
+			t.Fatalf("expected ErrAmbiguousPositionSide, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "42") || !strings.Contains(err.Error(), "position_side") {
+			t.Fatalf("expected numeric id and position_side in error, got %q", err.Error())
+		}
+	})
 }
