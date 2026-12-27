@@ -509,6 +509,15 @@ func (c *Client) MassCancel(ctx context.Context, req MassCancelReq) error {
 	return c.SendFrame(ctx, req)
 }
 
+// SetPositionMode requests a change of the account's position mode ("oneWay" or "hedge").
+func (c *Client) SetPositionMode(ctx context.Context, reqID uint64, mode types.PositionMode) error {
+	return c.SendFrame(ctx, SetPositionModeReq{
+		Type:  "setPositionMode",
+		ReqID: types.U64(reqID),
+		Mode:  mode,
+	})
+}
+
 // Close cleanly closes the WebSocket connection and stops the background reader.
 func (c *Client) Close() error {
 	if c == nil || c.conn == nil {

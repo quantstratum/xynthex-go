@@ -1004,3 +1004,115 @@ func TestFIXSilentCutDetection(t *testing.T) {
 		}
 	})
 }
+
+func TestFIXHedgeModePositionEffect77(t *testing.T) {
+	// 1. Verify NewOrderSingle emits tag 77 for all 4 hedge combinations and omits it when empty.
+	cases := []struct {
+		name       string
+		side       types.Side
+		posSide    types.PositionSide
+		wantTag77  string
+		wantHasTag bool
+	}{
+		{"OneWayBuy", types.SideBuy, types.PositionSideNone, "", false},
+		{"OneWaySell", types.SideSell, types.PositionSideNone, "", false},
+		{"HedgeBuyLong", types.SideBuy, types.PositionSideLong, "O", true},
+		{"HedgeBuyShort", types.SideBuy, types.PositionSideShort, "C", true},
+		{"HedgeSellLong", types.SideSell, types.PositionSideLong, "C", true},
+		{"HedgeSellShort", types.SideSell, types.PositionSideShort, "O", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clientConn, serverConn := net.Pipe()
+			defer func() { _ = clientConn.Close() }()
+			defer func() { _ = serverConn.Close() }()
+
+			rawCh := make(chan *RawMessage, 1)
+			errCh := make(chan error, 1)
+			go func() {
+				r := bufio.NewReader(serverConn)
+				frame, err := ReadFrame(r)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				raw, err := Decode(frame)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				rawCh <- raw
+				errCh <- nil
+			}()
+
+			c := NewClientFromConn(clientConn, DialOptions{AccountID: 7})
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+
+			secID := uint32(2)
+			if _, err := c.NewOrderSingle(ctx, NewOrderSingleRequest{
+				ClOrdID:      501,
+				SecurityID:   &secID,
+				Side:         tc.side,
+				PositionSide: tc.posSide,
+				OrderQty:     10,
+				OrdType:      "2",
+				Price:        "100.00",
+				TimeInForce:  types.TifGTC.FIXString(),
+			}); err != nil {
+				t.Fatalf("NewOrderSingle: %v", err)
+			}
+			if err := <-errCh; err != nil {
+				t.Fatalf("server read: %v", err)
+			}
+			raw := <-rawCh
+			got, ok := raw.Get(TagPositionEffect)
+			if ok != tc.wantHasTag || got != tc.wantTag77 {
+				t.Fatalf("tag 77 = (%q, %v), want (%q, %v)", got, ok, tc.wantTag77, tc.wantHasTag)
+			}
+		})
+	}
+
+	// 2. Verify ExecutionReport (8) decodes tag 77 into PositionEffect and derived PositionSide.
+	for _, tc := range cases {
+		t.Run("ExecReport_"+tc.name, func(t *testing.T) {
+			body := []Field{
+				{Tag: TagOrderID, Value: "100"},
+				{Tag: TagClOrdID, Value: "501"},
+				{Tag: TagExecID, Value: "1.0"},
+				{Tag: TagExecType, Value: "0"},
+				{Tag: TagOrdStatus, Value: "0"},
+				{Tag: TagSymbol, Value: "XYZ-PERP"},
+				{Tag: TagSide, Value: tc.side.FIXString()},
+			}
+			if tc.wantHasTag {
+				body = append(body, Field{Tag: TagPositionEffect, Value: tc.wantTag77})
+			}
+			body = append(body,
+				Field{Tag: TagLeavesQty, Value: "10"},
+				Field{Tag: TagCumQty, Value: "0"},
+				Field{Tag: TagAvgPx, Value: "0"},
+			)
+			frame, err := Encode(MsgExecutionReport, 1, "XYNTHEX", "ACC7", time.Now().UTC(), body)
+			if err != nil {
+				t.Fatalf("Encode: %v", err)
+			}
+			raw, err := Decode(frame)
+			if err != nil {
+				t.Fatalf("Decode: %v", err)
+			}
+			msg, err := ParseMessage(raw)
+			if err != nil {
+				t.Fatalf("ParseMessage: %v", err)
+			}
+			er, ok := msg.(*ExecutionReportMessage)
+			if !ok {
+				t.Fatalf("expected *ExecutionReportMessage, got %T", msg)
+			}
+			if er.PositionEffect != tc.wantTag77 || er.PositionSide != tc.posSide {
+				t.Fatalf("PositionEffect=%q PositionSide=%q, want (%q, %q)", er.PositionEffect, er.PositionSide, tc.wantTag77, tc.posSide)
+			}
+		})
+	}
+}

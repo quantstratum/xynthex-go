@@ -404,6 +404,15 @@ func (c *Client) NewOrderSingle(ctx context.Context, req NewOrderSingleRequest) 
 	}
 	fields = append(fields,
 		Field{Tag: TagSide, Value: req.Side.FIXString()},
+	)
+	if req.PositionSide != "" {
+		effect := req.PositionSide.FIXPositionEffect(req.Side)
+		if effect == "" {
+			return 0, fmt.Errorf("invalid position side %q", req.PositionSide)
+		}
+		fields = append(fields, Field{Tag: TagPositionEffect, Value: effect})
+	}
+	fields = append(fields,
 		Field{Tag: TagTransactTime, Value: FormatUTCTimestamp(ts)},
 		Field{Tag: TagOrderQty, Value: formatUint64(req.OrderQty)},
 		Field{Tag: TagOrdType, Value: req.OrdType},

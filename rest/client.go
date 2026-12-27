@@ -510,6 +510,27 @@ func (c *Client) Account(ctx context.Context) (*AccountAnswer, error) {
 	return &out, nil
 }
 
+// GetPositionMode fetches the authenticated account's position mode
+// (GET /api/v1/account/position-mode).
+func (c *Client) GetPositionMode(ctx context.Context) (*PositionModeBody, error) {
+	var out PositionModeBody
+	if err := c.getJSON(ctx, "/api/v1/account/position-mode", nil, true, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SetPositionMode updates the authenticated account's position mode to oneWay or hedge
+// (PUT /api/v1/account/position-mode).
+func (c *Client) SetPositionMode(ctx context.Context, mode types.PositionMode) (*PositionModeBody, error) {
+	var out PositionModeBody
+	body := PositionModeBody{Mode: mode}
+	if err := c.doJSON(ctx, http.MethodPut, "/api/v1/account/position-mode", nil, true, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // Positions lists open positions for the authenticated account with optional filters,
 // pagination, and Greeks (GET /api/v1/positions).
 func (c *Client) Positions(ctx context.Context, params *PositionsParams) (*PositionsAnswer, error) {

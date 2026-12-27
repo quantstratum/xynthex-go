@@ -58,17 +58,18 @@ type CloseSessionReq struct {
 
 // NewOrderReq submits a new order.
 type NewOrderReq struct {
-	Type       string        `json:"type"`
-	ReqID      types.U64     `json:"reqId"`
-	ClOrdID    types.U64     `json:"clOrdId"`
-	Instrument uint32        `json:"instrument"`
-	Side       string        `json:"side"`
-	Qty        types.U64     `json:"qty"`
-	OrdType    string        `json:"ordType"`
-	Price      types.Uint128 `json:"price"`
-	Tif        string        `json:"tif"`
-	PostOnly   bool          `json:"postOnly,omitempty"`
-	ReduceOnly bool          `json:"reduceOnly,omitempty"`
+	Type         string             `json:"type"`
+	ReqID        types.U64          `json:"reqId"`
+	ClOrdID      types.U64          `json:"clOrdId"`
+	Instrument   uint32             `json:"instrument"`
+	Side         string             `json:"side"`
+	Qty          types.U64          `json:"qty"`
+	OrdType      string             `json:"ordType"`
+	Price        types.Uint128      `json:"price"`
+	Tif          string             `json:"tif"`
+	PostOnly     bool               `json:"postOnly,omitempty"`
+	ReduceOnly   bool               `json:"reduceOnly,omitempty"`
+	PositionSide types.PositionSide `json:"positionSide,omitempty"`
 }
 
 // CancelOrderReq cancels a live order by orderId or clOrdId.
@@ -115,7 +116,8 @@ type PlaceTriggerReq struct {
 	ReduceOnly bool          `json:"reduceOnly"`
 	// OCO is a shared OCO group identifier across sibling trigger legs (0 if none).
 	// Manually cancelling one leg does not cancel the other leg.
-	OCO types.U64 `json:"oco"`
+	OCO          types.U64          `json:"oco"`
+	PositionSide types.PositionSide `json:"positionSide,omitempty"`
 }
 
 // CancelTriggerReq cancels an open trigger order by clOrdId.
@@ -132,6 +134,13 @@ type MassCancelReq struct {
 	Instrument *uint32   `json:"instrument,omitempty"`
 	Side       string    `json:"side,omitempty"`
 	Triggers   bool      `json:"triggers,omitempty"`
+}
+
+// SetPositionModeReq updates the account's position mode ("oneWay" or "hedge").
+type SetPositionModeReq struct {
+	Type  string             `json:"type"`
+	ReqID types.U64          `json:"reqId"`
+	Mode  types.PositionMode `json:"mode"`
 }
 
 // Server -> Client frames.
@@ -408,14 +417,15 @@ type ReportHeader struct {
 // OrderHeader holds fields common to order lifecycle reports.
 type OrderHeader struct {
 	ReportHeader
-	OrderID    types.U64    `json:"orderId"`
-	ClOrdID    types.U64    `json:"clOrdId"`
-	Instrument uint32       `json:"instrument"`
-	Side       string       `json:"side"`
-	CumQty     types.U64    `json:"cumQty"`
-	CumCash    types.Int128 `json:"cumCash"`
-	Leaves     types.U64    `json:"leaves"`
-	Status     string       `json:"status"`
+	OrderID      types.U64          `json:"orderId"`
+	ClOrdID      types.U64          `json:"clOrdId"`
+	Instrument   uint32             `json:"instrument"`
+	Side         string             `json:"side"`
+	PositionSide types.PositionSide `json:"positionSide,omitempty"`
+	CumQty       types.U64          `json:"cumQty"`
+	CumCash      types.Int128       `json:"cumCash"`
+	Leaves       types.U64          `json:"leaves"`
+	Status       string             `json:"status"`
 }
 
 // OrderAcceptedMsg reports order acceptance.
@@ -459,8 +469,10 @@ func (m *FillMsg) MessageType() string { return "fill" }
 type OrderDoneMsg struct {
 	Type string `json:"type"`
 	OrderHeader
-	Terminal     string  `json:"terminal"`
-	CancelReason *string `json:"cancelReason"`
+	Terminal     string     `json:"terminal"`
+	CancelReason *string    `json:"cancelReason"`
+	ReqRef       *types.U64 `json:"reqRef,omitempty"`
+	ReqSession   *uint32    `json:"reqSession,omitempty"`
 }
 
 func (m *OrderDoneMsg) MessageType() string { return "orderDone" }
@@ -573,20 +585,21 @@ func (m *SessionClosedMsg) MessageType() string { return "sessionClosed" }
 type TriggerAcceptedMsg struct {
 	Type string `json:"type"`
 	ReportHeader
-	ReqRef     types.U64     `json:"reqRef"`
-	ReqSession uint32        `json:"reqSession"`
-	TriggerID  types.U64     `json:"triggerId"`
-	ClOrdID    types.U64     `json:"clOrdId"`
-	Instrument uint32        `json:"instrument"`
-	Side       string        `json:"side"`
-	Qty        types.U64     `json:"qty"`
-	Source     string        `json:"source"`
-	Op         string        `json:"op"`
-	Level      types.Uint128 `json:"level"`
-	OrdType    string        `json:"ordType"`
-	Price      types.Uint128 `json:"price"`
-	Tif        string        `json:"tif"`
-	ReduceOnly bool          `json:"reduceOnly"`
+	ReqRef       types.U64          `json:"reqRef"`
+	ReqSession   uint32             `json:"reqSession"`
+	TriggerID    types.U64          `json:"triggerId"`
+	ClOrdID      types.U64          `json:"clOrdId"`
+	Instrument   uint32             `json:"instrument"`
+	Side         string             `json:"side"`
+	PositionSide types.PositionSide `json:"positionSide,omitempty"`
+	Qty          types.U64          `json:"qty"`
+	Source       string             `json:"source"`
+	Op           string             `json:"op"`
+	Level        types.Uint128      `json:"level"`
+	OrdType      string             `json:"ordType"`
+	Price        types.Uint128      `json:"price"`
+	Tif          string             `json:"tif"`
+	ReduceOnly   bool               `json:"reduceOnly"`
 	// OCO is a shared OCO group identifier across sibling trigger legs (0 if none).
 	// Manually cancelling one leg does not cancel the other leg.
 	OCO types.U64 `json:"oco"`
@@ -642,15 +655,38 @@ func (m *TriggerDeferredMsg) MessageType() string { return "triggerDeferred" }
 type AdlCloseMsg struct {
 	Type string `json:"type"`
 	ReportHeader
-	Instrument uint32       `json:"instrument"`
-	Side       string       `json:"side"`
-	Lots       types.U64    `json:"lots"`
-	Position   types.I64    `json:"position"`
-	Cash       types.Int128 `json:"cash"`
-	AtMark     bool         `json:"atMark"`
+	Instrument   uint32             `json:"instrument"`
+	Side         string             `json:"side"`
+	PositionSide types.PositionSide `json:"positionSide,omitempty"`
+	Lots         types.U64          `json:"lots"`
+	Position     types.I64          `json:"position"`
+	Cash         types.Int128       `json:"cash"`
+	AtMark       bool               `json:"atMark"`
 }
 
 func (m *AdlCloseMsg) MessageType() string { return "adlClose" }
+
+// PositionModeChangedMsg reports a successful account position mode change.
+type PositionModeChangedMsg struct {
+	Type string `json:"type"`
+	ReportHeader
+	ReqRef     types.U64          `json:"reqRef"`
+	ReqSession uint32             `json:"reqSession"`
+	Mode       types.PositionMode `json:"mode"`
+}
+
+func (m *PositionModeChangedMsg) MessageType() string { return "positionModeChanged" }
+
+// PositionModeRejectedMsg reports rejection of a position mode change request.
+type PositionModeRejectedMsg struct {
+	Type string `json:"type"`
+	ReportHeader
+	ReqRef     types.U64                      `json:"reqRef"`
+	ReqSession uint32                         `json:"reqSession"`
+	Reason     types.PositionModeRejectReason `json:"reason"`
+}
+
+func (m *PositionModeRejectedMsg) MessageType() string { return "positionModeRejected" }
 
 // LiquidationStatusMsg reports account liquidation state transitions.
 type LiquidationStatusMsg struct {
@@ -664,8 +700,10 @@ func (m *LiquidationStatusMsg) MessageType() string { return "liquidationStatus"
 
 // SnapshotPosition is one position row inside AccountSnapshotMsg.
 type SnapshotPosition struct {
-	Instrument uint32    `json:"instrument"`
-	Lots       types.I64 `json:"lots"`
+	PositionID   string             `json:"positionId,omitempty"`
+	Instrument   uint32             `json:"instrument"`
+	PositionSide types.PositionSide `json:"positionSide,omitempty"`
+	Lots         types.I64          `json:"lots"`
 }
 
 // CollateralView holds the account's collateral and margin state.
@@ -689,6 +727,7 @@ type AccountSnapshotMsg struct {
 	ID            uint32             `json:"id"`
 	Seq           types.U64          `json:"seq"`
 	T             types.U64          `json:"t"`
+	PositionMode  types.PositionMode `json:"positionMode,omitempty"`
 	Orders        []rest.OpenOrder   `json:"orders"`
 	Triggers      []rest.TriggerRow  `json:"triggers,omitempty"`
 	Positions     []SnapshotPosition `json:"positions"`
@@ -724,11 +763,13 @@ func (m *OpenTriggerMsg) MessageType() string { return "openTrigger" }
 
 // PositionMsg delivers an account position update.
 type PositionMsg struct {
-	Type       string    `json:"type"`
-	Seq        types.U64 `json:"seq"`
-	T          types.U64 `json:"t"`
-	Instrument uint32    `json:"instrument"`
-	Lots       types.I64 `json:"lots"`
+	Type         string             `json:"type"`
+	Seq          types.U64          `json:"seq"`
+	T            types.U64          `json:"t"`
+	PositionID   string             `json:"positionId,omitempty"`
+	Instrument   uint32             `json:"instrument"`
+	PositionSide types.PositionSide `json:"positionSide,omitempty"`
+	Lots         types.I64          `json:"lots"`
 }
 
 func (m *PositionMsg) MessageType() string { return "position" }
@@ -849,6 +890,10 @@ func DecodeServerMessage(data []byte) (ServerMessage, error) {
 		target = &TriggerDeferredMsg{}
 	case "adlClose":
 		target = &AdlCloseMsg{}
+	case "positionModeChanged":
+		target = &PositionModeChangedMsg{}
+	case "positionModeRejected":
+		target = &PositionModeRejectedMsg{}
 	case "liquidationStatus":
 		target = &LiquidationStatusMsg{}
 	case "accountSnapshot":

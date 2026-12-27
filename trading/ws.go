@@ -224,15 +224,16 @@ func (t *WsTrader) submitCloseTickets(ctx context.Context, tickets []CloseOrderT
 		clOrdID := t.NextClOrdID()
 		// WebSocket market orders send price "0" and tif "ioc".
 		req := ws.NewOrderReq{
-			ReqID:      types.U64(reqID),
-			ClOrdID:    types.U64(clOrdID),
-			Instrument: ticket.Instrument,
-			Side:       ticket.Side.WSString(),
-			Qty:        types.U64(ticket.Qty),
-			OrdType:    types.OrdTypeMarket.WSString(),
-			Price:      types.Uint128{},
-			Tif:        types.TifIOC.WSString(),
-			ReduceOnly: ticket.ReduceOnly,
+			ReqID:        types.U64(reqID),
+			ClOrdID:      types.U64(clOrdID),
+			Instrument:   ticket.Instrument,
+			Side:         ticket.Side.WSString(),
+			Qty:          types.U64(ticket.Qty),
+			OrdType:      types.OrdTypeMarket.WSString(),
+			Price:        types.Uint128{},
+			Tif:          types.TifIOC.WSString(),
+			ReduceOnly:   ticket.ReduceOnly,
+			PositionSide: ticket.PositionSide,
 		}
 		if err := t.client.NewOrder(ctx, req); err != nil {
 			failures = append(failures, CloseOrderFailure{
@@ -417,19 +418,20 @@ func buildWsTriggerReq(ticket TriggerTicket, reqID, clOrdID, ocoGroup uint64) ws
 		tif = ticket.Tif
 	}
 	return ws.PlaceTriggerReq{
-		ReqID:      types.U64(reqID),
-		ClOrdID:    types.U64(clOrdID),
-		Instrument: ticket.Instrument,
-		Side:       ticket.Side.WSString(),
-		Qty:        types.U64(ticket.Qty),
-		Source:     ticket.Source.WSString(),
-		Op:         ticket.Op.WSString(),
-		Level:      ticket.Level,
-		OrdType:    ticket.OrdType.WSString(),
-		Price:      price,
-		Tif:        tif,
-		ReduceOnly: ticket.ReduceOnly,
-		OCO:        types.U64(ocoGroup),
+		ReqID:        types.U64(reqID),
+		ClOrdID:      types.U64(clOrdID),
+		Instrument:   ticket.Instrument,
+		Side:         ticket.Side.WSString(),
+		Qty:          types.U64(ticket.Qty),
+		Source:       ticket.Source.WSString(),
+		Op:           ticket.Op.WSString(),
+		Level:        ticket.Level,
+		OrdType:      ticket.OrdType.WSString(),
+		Price:        price,
+		Tif:          tif,
+		ReduceOnly:   ticket.ReduceOnly,
+		OCO:          types.U64(ocoGroup),
+		PositionSide: ticket.PositionSide,
 	}
 }
 

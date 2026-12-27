@@ -1132,3 +1132,170 @@ func TestAPIErrorBookRefusedReports(t *testing.T) {
 		})
 	}
 }
+
+func TestHedgeModeRESTPositionModeAndPositionSide(t *testing.T) {
+	t.Run("GetAndSetPositionMode", func(t *testing.T) {
+		var mode types.PositionMode = types.PositionModeOneWay
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer tok-hedge" {
+				t.Errorf("missing bearer auth: %q", r.Header.Get("Authorization"))
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/account/position-mode":
+				_ = json.NewEncoder(w).Encode(PositionModeBody{Mode: mode})
+			case r.Method == http.MethodPut && r.URL.Path == "/api/v1/account/position-mode":
+				var body PositionModeBody
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode put body: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				mode = body.Mode
+				_ = json.NewEncoder(w).Encode(PositionModeBody{Mode: mode})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		c := NewClient(WithBaseURL(srv.URL), WithToken("tok-hedge"))
+		got, err := c.GetPositionMode(context.Background())
+		if err != nil {
+			t.Fatalf("GetPositionMode: %v", err)
+		}
+		if got.Mode != types.PositionModeOneWay {
+			t.Fatalf("GetPositionMode = %q, want oneWay", got.Mode)
+		}
+
+		updated, err := c.SetPositionMode(context.Background(), types.PositionModeHedge)
+		if err != nil {
+			t.Fatalf("SetPositionMode: %v", err)
+		}
+		if updated.Mode != types.PositionModeHedge {
+			t.Fatalf("SetPositionMode = %q, want hedge", updated.Mode)
+		}
+	})
+
+	t.Run("SetPositionMode409Reasons", func(t *testing.T) {
+		for _, want := range []types.PositionModeRejectReason{
+			types.PositionModeRejectOpenPosition,
+			types.PositionModeRejectLiveOrder,
+			types.PositionModeRejectOpenTrigger,
+			types.PositionModeRejectUnknownAccount,
+		} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"reason":"` + string(want) + `"}`))
+			}))
+			c := NewClient(WithBaseURL(srv.URL), WithToken("tok-hedge"))
+			_, err := c.SetPositionMode(context.Background(), types.PositionModeHedge)
+			srv.Close()
+
+			var apiErr *types.APIError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("expected *types.APIError, got %T: %v", err, err)
+			}
+			if apiErr.StatusCode != http.StatusConflict {
+				t.Fatalf("StatusCode = %d, want 409", apiErr.StatusCode)
+			}
+			gotReason, ok := apiErr.PositionModeRejectReason()
+			if !ok || gotReason != want {
+				t.Fatalf("PositionModeRejectReason() = (%q, %v), want (%q, true)", gotReason, ok, want)
+			}
+		}
+	})
+
+	t.Run("PositionSideEncodeAndDecode", func(t *testing.T) {
+		var orderPayloads []string
+		var triggerPayloads []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/orders":
+				var raw json.RawMessage
+				_ = json.NewDecoder(r.Body).Decode(&raw)
+				orderPayloads = append(orderPayloads, string(raw))
+				_, _ = w.Write([]byte(`{"outcome":"accepted","orderId":"101","clOrdId":"1","positionSide":"long","status":"new","reports":[]}`))
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/triggers":
+				var raw json.RawMessage
+				_ = json.NewDecoder(r.Body).Decode(&raw)
+				triggerPayloads = append(triggerPayloads, string(raw))
+				_, _ = w.Write([]byte(`{"outcome":"accepted","triggerId":"202","clOrdId":"2","status":"new","reports":[]}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/account":
+				_, _ = w.Write([]byte(`{"seq":"10","t":"100","positionMode":"hedge","positionCount":2,"collateral":null,"liquidation":null,"settled":[{"seq":"9","t":"90","instrument":2,"positionSide":"short","lots":"-5","price":"100.00","cash":"500"}]}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/positions":
+				_, _ = w.Write([]byte(`{"seq":"10","t":"100","positions":[{"positionId":"2:long","instrument":2,"positionSide":"long","lots":"5","basis":"5000","realised":"0","fees":"0","funding":"0"},{"positionId":"2:short","instrument":2,"positionSide":"short","lots":"-3","basis":"-3000","realised":"0","fees":"0","funding":"0"}],"next":null}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		c := NewClient(WithBaseURL(srv.URL), WithToken("tok-hedge"))
+		// One-way order must omit positionSide.
+		if _, err := c.PlaceOrder(context.Background(), NewOrderBody{
+			ClOrdID: 1,
+			Symbol:  "XYZ-PERP",
+			Side:    types.SideBuy.WSString(),
+			Qty:     1,
+			OrdType: types.OrdTypeMarket.WSString(),
+		}); err != nil {
+			t.Fatalf("PlaceOrder one-way: %v", err)
+		}
+		if strings.Contains(orderPayloads[0], "positionSide") {
+			t.Fatalf("one-way order should omit positionSide: %s", orderPayloads[0])
+		}
+
+		// Hedge-mode order includes positionSide.
+		ans, err := c.PlaceOrder(context.Background(), NewOrderBody{
+			ClOrdID:      2,
+			Symbol:       "XYZ-PERP",
+			Side:         types.SideBuy.WSString(),
+			Qty:          1,
+			OrdType:      types.OrdTypeMarket.WSString(),
+			PositionSide: types.PositionSideLong,
+		})
+		if err != nil {
+			t.Fatalf("PlaceOrder hedge: %v", err)
+		}
+		if !strings.Contains(orderPayloads[1], `"positionSide":"long"`) || ans.PositionSide != types.PositionSideLong {
+			t.Fatalf("expected hedge order positionSide=long, payload=%s ans=%+v", orderPayloads[1], ans)
+		}
+
+		if _, err := c.PlaceTrigger(context.Background(), PlaceTriggerBody{
+			ClOrdID:      3,
+			Instrument:   2,
+			Side:         types.SideBuy.WSString(),
+			Qty:          3,
+			Source:       types.TriggerSourceMark.WSString(),
+			Op:           types.TriggerOpAtOrBelow.WSString(),
+			Level:        types.Uint128FromUint64(9500),
+			OrdType:      types.OrdTypeMarket.WSString(),
+			ReduceOnly:   true,
+			PositionSide: types.PositionSideShort,
+		}); err != nil {
+			t.Fatalf("PlaceTrigger hedge: %v", err)
+		}
+		if !strings.Contains(triggerPayloads[0], `"positionSide":"short"`) {
+			t.Fatalf("expected trigger positionSide=short, payload=%s", triggerPayloads[0])
+		}
+
+		acct, err := c.Account(context.Background())
+		if err != nil {
+			t.Fatalf("Account: %v", err)
+		}
+		if acct.PositionMode != types.PositionModeHedge || len(acct.Settled) != 1 || acct.Settled[0].PositionSide != types.PositionSideShort {
+			t.Fatalf("unexpected AccountAnswer: %+v", acct)
+		}
+
+		pos, err := c.Positions(context.Background(), nil)
+		if err != nil {
+			t.Fatalf("Positions: %v", err)
+		}
+		if len(pos.Positions) != 2 || pos.Positions[0].PositionSide != types.PositionSideLong || pos.Positions[1].PositionSide != types.PositionSideShort {
+			t.Fatalf("unexpected PositionsAnswer: %+v", pos)
+		}
+	})
+}

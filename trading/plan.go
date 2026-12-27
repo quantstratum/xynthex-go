@@ -37,25 +37,59 @@ var (
 	ErrNotReduceOnly    = errors.New("trading: all replacement triggers must be reduce-only")
 )
 
-// Position identifies a signed position in lots on an instrument.
+// PositionKey uniquely identifies a position leg in both one-way and hedge modes.
+type PositionKey struct {
+	Instrument   uint32
+	PositionSide types.PositionSide
+}
+
+// Position identifies a signed position in lots on an instrument (and leg in hedge mode).
 type Position struct {
-	Instrument uint32
-	Lots       int64
+	PositionID   string
+	Instrument   uint32
+	PositionSide types.PositionSide
+	Lots         int64
+}
+
+// Key returns the (Instrument, PositionSide) key for this position so hedge-mode
+// long and short legs never collide in local position maps.
+func (p Position) Key() PositionKey {
+	return PositionKey{
+		Instrument:   p.Instrument,
+		PositionSide: p.PositionSide,
+	}
 }
 
 // PositionFromREST converts a rest.PositionView into a Position.
 func PositionFromREST(p rest.PositionView) Position {
 	return Position{
-		Instrument: p.Instrument,
-		Lots:       int64(p.Lots),
+		PositionID:   p.PositionID,
+		Instrument:   p.Instrument,
+		PositionSide: p.PositionSide,
+		Lots:         int64(p.Lots),
 	}
 }
 
 // PositionFromWS converts a ws.SnapshotPosition into a Position.
 func PositionFromWS(p ws.SnapshotPosition) Position {
 	return Position{
-		Instrument: p.Instrument,
-		Lots:       int64(p.Lots),
+		PositionID:   p.PositionID,
+		Instrument:   p.Instrument,
+		PositionSide: p.PositionSide,
+		Lots:         int64(p.Lots),
+	}
+}
+
+// PositionFromWSUpdate converts a ws.PositionMsg update into a Position.
+func PositionFromWSUpdate(p *ws.PositionMsg) Position {
+	if p == nil {
+		return Position{}
+	}
+	return Position{
+		PositionID:   p.PositionID,
+		Instrument:   p.Instrument,
+		PositionSide: p.PositionSide,
+		Lots:         int64(p.Lots),
 	}
 }
 
@@ -91,19 +125,21 @@ const (
 
 // CloseOrderTicket is a planned reduce-only market close order.
 type CloseOrderTicket struct {
-	Instrument uint32
-	Side       types.Side
-	Qty        uint64
-	ReduceOnly bool
+	Instrument   uint32
+	Side         types.Side
+	PositionSide types.PositionSide
+	Qty          uint64
+	ReduceOnly   bool
 }
 
 // SkippedPosition explains why a position was not converted into close orders.
 type SkippedPosition struct {
-	Instrument uint32
-	Symbol     string
-	Lots       int64
-	Reason     CloseSkipReason
-	Detail     string
+	Instrument   uint32
+	PositionSide types.PositionSide
+	Symbol       string
+	Lots         int64
+	Reason       CloseSkipReason
+	Detail       string
 }
 
 // CloseOptions configures close planning and execution.
@@ -114,6 +150,9 @@ type CloseOptions struct {
 	// InstrumentFilter, when non-nil, restricts CloseAll planning and
 	// execution to a single instrument ID.
 	InstrumentFilter *uint32
+	// PositionSide, when non-empty, restricts planning and execution to the
+	// named hedge-mode leg ("long" or "short").
+	PositionSide types.PositionSide
 }
 
 // CloseAllPlan holds the planned close order tickets and any skipped positions.
@@ -128,21 +167,23 @@ type CloseAllPlan struct {
 //   - REST omits price and tif.
 //   - WebSocket sends price "0" and tif "".
 type TriggerTicket struct {
-	Instrument uint32
-	Side       types.Side
-	Qty        uint64
-	Source     types.TriggerSource
-	Op         types.TriggerOp
-	Level      types.Uint128
-	OrdType    types.OrdType
-	Price      types.Uint128
-	Tif        string
-	ReduceOnly bool
+	Instrument   uint32
+	Side         types.Side
+	PositionSide types.PositionSide
+	Qty          uint64
+	Source       types.TriggerSource
+	Op           types.TriggerOp
+	Level        types.Uint128
+	OrdType      types.OrdType
+	Price        types.Uint128
+	Tif          string
+	ReduceOnly   bool
 }
 
 // TpSlRequest configures BuildTpSlTickets and PlaceTpSl.
 type TpSlRequest struct {
 	Instrument   uint32
+	PositionSide types.PositionSide
 	PositionLots int64
 	TakeProfit   *types.Uint128
 	StopLoss     *types.Uint128
@@ -291,28 +332,31 @@ func PlanClosePosition(pos Position, meta *InstrumentMeta, splitOversize bool) (
 	}
 	if pos.Lots == 0 {
 		return nil, &SkippedPosition{
-			Instrument: pos.Instrument,
-			Symbol:     symbol,
-			Lots:       0,
-			Reason:     CloseSkipFlatPosition,
-			Detail:     "position is flat",
+			Instrument:   pos.Instrument,
+			PositionSide: pos.PositionSide,
+			Symbol:       symbol,
+			Lots:         0,
+			Reason:       CloseSkipFlatPosition,
+			Detail:       "position is flat",
 		}
 	}
 	if meta == nil {
 		return nil, &SkippedPosition{
-			Instrument: pos.Instrument,
-			Lots:       pos.Lots,
-			Reason:     CloseSkipUnknownInstrument,
-			Detail:     "instrument metadata not found",
+			Instrument:   pos.Instrument,
+			PositionSide: pos.PositionSide,
+			Lots:         pos.Lots,
+			Reason:       CloseSkipUnknownInstrument,
+			Detail:       "instrument metadata not found",
 		}
 	}
 	if strings.EqualFold(meta.Kind, "spot") {
 		return nil, &SkippedPosition{
-			Instrument: pos.Instrument,
-			Symbol:     meta.Symbol,
-			Lots:       pos.Lots,
-			Reason:     CloseSkipSpotInstrument,
-			Detail:     "spot instruments are excluded from position close",
+			Instrument:   pos.Instrument,
+			PositionSide: pos.PositionSide,
+			Symbol:       meta.Symbol,
+			Lots:         pos.Lots,
+			Reason:       CloseSkipSpotInstrument,
+			Detail:       "spot instruments are excluded from position close",
 		}
 	}
 
@@ -325,11 +369,12 @@ func PlanClosePosition(pos Position, meta *InstrumentMeta, splitOversize bool) (
 	if meta.MaxQty > 0 && size > meta.MaxQty {
 		if !splitOversize {
 			return nil, &SkippedPosition{
-				Instrument: pos.Instrument,
-				Symbol:     meta.Symbol,
-				Lots:       pos.Lots,
-				Reason:     CloseSkipExceedsMaxQty,
-				Detail:     "position exceeds max order size; close from ticket or enable split_oversize",
+				Instrument:   pos.Instrument,
+				PositionSide: pos.PositionSide,
+				Symbol:       meta.Symbol,
+				Lots:         pos.Lots,
+				Reason:       CloseSkipExceedsMaxQty,
+				Detail:       "position exceeds max order size; close from ticket or enable split_oversize",
 			}
 		}
 		chunks := size / meta.MaxQty
@@ -341,18 +386,20 @@ func PlanClosePosition(pos Position, meta *InstrumentMeta, splitOversize bool) (
 		tickets := make([]CloseOrderTicket, 0, total)
 		for i := uint64(0); i < chunks; i++ {
 			tickets = append(tickets, CloseOrderTicket{
-				Instrument: pos.Instrument,
-				Side:       side,
-				Qty:        meta.MaxQty,
-				ReduceOnly: true,
+				Instrument:   pos.Instrument,
+				Side:         side,
+				PositionSide: pos.PositionSide,
+				Qty:          meta.MaxQty,
+				ReduceOnly:   true,
 			})
 		}
 		if rem > 0 {
 			tickets = append(tickets, CloseOrderTicket{
-				Instrument: pos.Instrument,
-				Side:       side,
-				Qty:        rem,
-				ReduceOnly: true,
+				Instrument:   pos.Instrument,
+				Side:         side,
+				PositionSide: pos.PositionSide,
+				Qty:          rem,
+				ReduceOnly:   true,
 			})
 		}
 		return tickets, nil
@@ -360,10 +407,11 @@ func PlanClosePosition(pos Position, meta *InstrumentMeta, splitOversize bool) (
 
 	return []CloseOrderTicket{
 		{
-			Instrument: pos.Instrument,
-			Side:       side,
-			Qty:        size,
-			ReduceOnly: true,
+			Instrument:   pos.Instrument,
+			Side:         side,
+			PositionSide: pos.PositionSide,
+			Qty:          size,
+			ReduceOnly:   true,
 		},
 	}, nil
 }
@@ -374,6 +422,9 @@ func PlanCloseAll(positions []Position, instruments map[uint32]InstrumentMeta, o
 	var plan CloseAllPlan
 	for _, pos := range positions {
 		if opts.InstrumentFilter != nil && pos.Instrument != *opts.InstrumentFilter {
+			continue
+		}
+		if opts.PositionSide != "" && pos.PositionSide != opts.PositionSide {
 			continue
 		}
 		var metaPtr *InstrumentMeta
@@ -444,30 +495,32 @@ func BuildTpSlTickets(req TpSlRequest) ([]TriggerTicket, error) {
 	tickets := make([]TriggerTicket, 0, 2)
 	if hasTP {
 		tickets = append(tickets, TriggerTicket{
-			Instrument: req.Instrument,
-			Side:       side,
-			Qty:        qty,
-			Source:     source,
-			Op:         tpOp,
-			Level:      *req.TakeProfit,
-			OrdType:    types.OrdTypeMarket,
-			Price:      types.Uint128{},
-			Tif:        "",
-			ReduceOnly: true,
+			Instrument:   req.Instrument,
+			Side:         side,
+			PositionSide: req.PositionSide,
+			Qty:          qty,
+			Source:       source,
+			Op:           tpOp,
+			Level:        *req.TakeProfit,
+			OrdType:      types.OrdTypeMarket,
+			Price:        types.Uint128{},
+			Tif:          "",
+			ReduceOnly:   true,
 		})
 	}
 	if hasSL {
 		tickets = append(tickets, TriggerTicket{
-			Instrument: req.Instrument,
-			Side:       side,
-			Qty:        qty,
-			Source:     source,
-			Op:         slOp,
-			Level:      *req.StopLoss,
-			OrdType:    types.OrdTypeMarket,
-			Price:      types.Uint128{},
-			Tif:        "",
-			ReduceOnly: true,
+			Instrument:   req.Instrument,
+			Side:         side,
+			PositionSide: req.PositionSide,
+			Qty:          qty,
+			Source:       source,
+			Op:           slOp,
+			Level:        *req.StopLoss,
+			OrdType:      types.OrdTypeMarket,
+			Price:        types.Uint128{},
+			Tif:          "",
+			ReduceOnly:   true,
 		})
 	}
 	return tickets, nil
