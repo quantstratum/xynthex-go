@@ -1116,3 +1116,138 @@ func TestFIXHedgeModePositionEffect77(t *testing.T) {
 		})
 	}
 }
+
+func TestFIXIcebergMaxFloor111(t *testing.T) {
+	t.Run("NewOrderSingleAndReplaceMaxFloor", func(t *testing.T) {
+		clientConn, serverConn := net.Pipe()
+		defer func() { _ = clientConn.Close() }()
+		defer func() { _ = serverConn.Close() }()
+
+		rawsCh := make(chan *RawMessage, 4)
+		errCh := make(chan error, 1)
+		go func() {
+			r := bufio.NewReader(serverConn)
+			for i := 0; i < 4; i++ {
+				frame, err := ReadFrame(r)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				raw, err := Decode(frame)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				rawsCh <- raw
+			}
+			errCh <- nil
+		}()
+
+		c := NewClientFromConn(clientConn, DialOptions{AccountID: 7})
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		secID := uint32(42)
+		// 1. Plain NewOrderSingle omits tag 111.
+		if _, err := c.NewOrderSingle(ctx, NewOrderSingleRequest{
+			ClOrdID:     1,
+			SecurityID:  &secID,
+			Side:        types.SideBuy,
+			OrderQty:    10,
+			OrdType:     "2",
+			Price:       "30.01",
+			TimeInForce: types.TifGTC.FIXString(),
+		}); err != nil {
+			t.Fatalf("NewOrderSingle plain: %v", err)
+		}
+		// 2. Iceberg NewOrderSingle emits 111=2.
+		if _, err := c.NewOrderSingle(ctx, NewOrderSingleRequest{
+			ClOrdID:     2,
+			SecurityID:  &secID,
+			Side:        types.SideBuy,
+			OrderQty:    10,
+			OrdType:     "2",
+			Price:       "30.01",
+			TimeInForce: types.TifGTC.FIXString(),
+			MaxFloor:    2,
+		}); err != nil {
+			t.Fatalf("NewOrderSingle iceberg: %v", err)
+		}
+		// 3. ReplaceOrder without MaxFloor omits 111.
+		if _, err := c.ReplaceOrder(ctx, OrderCancelReplaceRequest{
+			ClOrdID:     3,
+			OrigClOrdID: 2,
+			SecurityID:  &secID,
+			Side:        types.SideBuy,
+			OrderQty:    8,
+			Price:       "30.00",
+		}); err != nil {
+			t.Fatalf("ReplaceOrder plain: %v", err)
+		}
+		// 4. ReplaceOrder with MaxFloor restates 111=2.
+		if _, err := c.ReplaceOrder(ctx, OrderCancelReplaceRequest{
+			ClOrdID:     4,
+			OrigClOrdID: 3,
+			SecurityID:  &secID,
+			Side:        types.SideBuy,
+			OrderQty:    8,
+			Price:       "30.00",
+			MaxFloor:    2,
+		}); err != nil {
+			t.Fatalf("ReplaceOrder iceberg: %v", err)
+		}
+		if err := <-errCh; err != nil {
+			t.Fatalf("server read: %v", err)
+		}
+
+		r1 := <-rawsCh
+		if v, ok := r1.Get(TagMaxFloor); ok {
+			t.Fatalf("plain NewOrderSingle should omit tag 111, got %q", v)
+		}
+		r2 := <-rawsCh
+		if v, ok := r2.Get(TagMaxFloor); !ok || v != "2" {
+			t.Fatalf("iceberg NewOrderSingle tag 111 = (%q, %v), want (\"2\", true)", v, ok)
+		}
+		r3 := <-rawsCh
+		if v, ok := r3.Get(TagMaxFloor); ok {
+			t.Fatalf("plain ReplaceOrder should omit tag 111, got %q", v)
+		}
+		r4 := <-rawsCh
+		if v, ok := r4.Get(TagMaxFloor); !ok || v != "2" {
+			t.Fatalf("iceberg ReplaceOrder tag 111 = (%q, %v), want (\"2\", true)", v, ok)
+		}
+	})
+
+	t.Run("ExecutionReportDecodesMaxFloor", func(t *testing.T) {
+		body := []Field{
+			{Tag: TagOrderID, Value: "5001"},
+			{Tag: TagClOrdID, Value: "13"},
+			{Tag: TagExecID, Value: "1.0"},
+			{Tag: TagExecType, Value: "0"},
+			{Tag: TagOrdStatus, Value: "0"},
+			{Tag: TagSymbol, Value: "XYZ-PERP"},
+			{Tag: TagSide, Value: "1"},
+			{Tag: TagOrderQty, Value: "10"},
+			{Tag: TagMaxFloor, Value: "2"},
+			{Tag: TagLeavesQty, Value: "10"},
+			{Tag: TagCumQty, Value: "0"},
+			{Tag: TagAvgPx, Value: "0"},
+		}
+		frame, err := Encode(MsgExecutionReport, 1, "XYNTHEX", "ACC7", time.Now().UTC(), body)
+		if err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+		raw, err := Decode(frame)
+		if err != nil {
+			t.Fatalf("Decode: %v", err)
+		}
+		msg, err := ParseMessage(raw)
+		if err != nil {
+			t.Fatalf("ParseMessage: %v", err)
+		}
+		er, ok := msg.(*ExecutionReportMessage)
+		if !ok || er.MaxFloor != "2" {
+			t.Fatalf("expected MaxFloor=2, got %#v", msg)
+		}
+	})
+}

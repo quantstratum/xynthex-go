@@ -429,6 +429,9 @@ func (c *Client) NewOrderSingle(ctx context.Context, req NewOrderSingleRequest) 
 	if req.ExecInst != "" {
 		fields = append(fields, Field{Tag: TagExecInst, Value: req.ExecInst})
 	}
+	if req.MaxFloor > 0 {
+		fields = append(fields, Field{Tag: TagMaxFloor, Value: formatUint64(req.MaxFloor)})
+	}
 	if req.TriggerSource != nil {
 		fields = append(fields, Field{Tag: TagTriggerSource, Value: req.TriggerSource.FIXString()})
 	}
@@ -507,6 +510,9 @@ func (c *Client) ReplaceOrder(ctx context.Context, req OrderCancelReplaceRequest
 	)
 	if req.TimeInForce != "" {
 		fields = append(fields, Field{Tag: TagTimeInForce, Value: req.TimeInForce})
+	}
+	if req.MaxFloor > 0 {
+		fields = append(fields, Field{Tag: TagMaxFloor, Value: formatUint64(req.MaxFloor)})
 	}
 	return c.Send(ctx, MsgOrderCancelReplaceRequest, fields)
 }

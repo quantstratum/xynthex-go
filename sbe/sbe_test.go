@@ -124,7 +124,7 @@ func TestSBEMDAllTemplatesRoundTripAndBlockLengths(t *testing.T) {
 		{"MdLogon", &MdLogon{Token: "tok-1"}, 1, 0},
 		{"MdLogonAck", &MdLogonAck{Feed: 1, ProtocolVersion: 3, HeartbeatMs: 5000, SnapshotPartLevels: 128, CashDecimals: 6, XYZQuantum: dec001}, 2, 37},
 		{"MdLogonReject", &MdLogonReject{Reason: types.ReasonNotAuthorized}, 3, 2},
-		{"Subscribe", &Subscribe{RequestID: 1, Scope: types.SubScopeInstruments, Instruments: []uint32{1, 2, 3}}, 4, 5},
+		{"Subscribe", &Subscribe{RequestID: 1, Scope: types.SubScopeInstruments, Orders: true, Instruments: []uint32{1, 2, 3}}, 4, 6},
 		{"Unsubscribe", &Unsubscribe{RequestID: 2, Scope: types.SubScopeAll, Instruments: []uint32{}}, 5, 5},
 		{"SubscribeAck", &SubscribeAck{RequestID: 1}, 6, 4},
 		{"SubscribeReject", &SubscribeReject{RequestID: 1, Reason: types.ReasonUnknownInstrument, Instrument: 999}, 7, 10},
@@ -154,6 +154,13 @@ func TestSBEMDAllTemplatesRoundTripAndBlockLengths(t *testing.T) {
 		{"RunStatus", &RunStatus{K: dec100, LagNs: 1000, LateCount: 2, Sealed: true}, 22, 34},
 		{"RunEnded", &RunEnded{FeedSeq: 24}, 23, 8},
 		{"DefinitionsEnd", &DefinitionsEnd{RequestID: 1, DefSeq: 5}, 24, 12},
+		{"BookOrders", &BookOrders{
+			FeedSeq: 25, ReleaseT: 35, Instrument: 7, InstSeq: 8, Part: 0, LastPart: true,
+			Orders: []BookOrder{
+				{Side: types.SideBuy, Price: types.Uint128FromUint64(10000), OrderID: 5001, Qty: 10},
+				{Side: types.SideSell, Price: types.Uint128FromUint64(10001), OrderID: 5002, Qty: 25},
+			},
+		}, 25, 33},
 	}
 
 	for _, tc := range cases {
@@ -205,7 +212,7 @@ func TestSBEOEAllTemplatesRoundTripAndBlockLengths(t *testing.T) {
 		wantBlk  uint16
 	}{
 		{"Credentials", &Credentials{Account: 7, Cod: types.CodOn, Secret: "api-key"}, 100, 5},
-		{"NewOrder", &NewOrder{ClOrdID: 1001, Instrument: 1, Side: types.SideBuy, Qty: 10, OrdType: types.OrdTypeLimit, Price: types.Uint128FromUint64(10000), Tif: types.TifGTC, ExecInst: types.ExecInstPostOnly | types.ExecInstReduceOnly | types.ExecInstLongLeg}, 101, 40},
+		{"NewOrder", &NewOrder{ClOrdID: 1001, Instrument: 1, Side: types.SideBuy, Qty: 10, OrdType: types.OrdTypeLimit, Price: types.Uint128FromUint64(10000), Tif: types.TifGTC, ExecInst: types.ExecInstPostOnly | types.ExecInstReduceOnly | types.ExecInstLongLeg, DisplayQty: 2}, 101, 48},
 		{"CancelOrder", &CancelOrder{By: types.CancelByOrderID, OrderID: 100, ClOrdID: 0}, 102, 17},
 		{"ReplaceOrder", &ReplaceOrder{By: types.CancelByClOrdID, OrderID: 0, ClOrdID: 1001, Price: types.Uint128FromUint64(10050), Qty: 15}, 103, 41},
 		{"ReportReplayRequest", &ReportReplayRequest{From: 1}, 104, 8},
@@ -213,7 +220,7 @@ func TestSBEOEAllTemplatesRoundTripAndBlockLengths(t *testing.T) {
 		{"CancelTrigger", &CancelTrigger{ClOrdID: 2001}, 106, 8},
 		{"MassCancel", &MassCancel{Scope: types.MassCancelScopeInstrument, Instrument: 1, Side: types.MassCancelSideBuy, Triggers: true}, 107, 7},
 		{"SessionInfo", &SessionInfo{Session: 5, Account: 7, Cod: types.CodOn, CashDecimals: 6, XYZQuantum: dec001}, 110, 30},
-		{"OrderAccepted", &OrderAccepted{OrderHeader: ord, ReqRef: 1, ReqSession: 5, Limit: types.Uint128FromUint64(10000), PositionSide: types.PositionSideLong}, 111, 116},
+		{"OrderAccepted", &OrderAccepted{OrderHeader: ord, ReqRef: 1, ReqSession: 5, Limit: types.Uint128FromUint64(10000), PositionSide: types.PositionSideLong, DisplayQty: 2}, 111, 124},
 		{"OrderRejected", &OrderRejected{OrderHeader: ord, ReqRef: 2, ReqSession: 5, Reason: types.ReasonPositionSide, SubCode: 3, PositionSide: types.PositionSideShort, Text: "margin"}, 112, 104},
 		{"Fill", &Fill{OrderHeader: ord, TradeID: 77, Liquidity: 1, Price: types.Uint128FromUint64(10000), Qty: 5, Fee: types.Int128FromInt64(250), PositionSide: types.PositionSideLong}, 113, 137},
 		{"OrderDone", &OrderDone{OrderHeader: ord, Terminal: 1, CancelReason: uint8(types.CancelReasonReduceOnly), ReqRef: 99, ReqSession: 5, PositionSide: types.PositionSideShort}, 114, 102},
@@ -524,10 +531,10 @@ func TestMdClientAndOeClientLoopback(t *testing.T) {
 }
 
 func TestSBENewOrderV3BackwardsCompatDecode(t *testing.T) {
-	if SchemaVersionApp != 5 {
-		t.Fatalf("SchemaVersionApp = %d, want 5", SchemaVersionApp)
+	if SchemaVersionApp != 6 {
+		t.Fatalf("SchemaVersionApp = %d, want 6", SchemaVersionApp)
 	}
-	// Construct a v3 NewOrder with blockLength = 39 (without ExecInst byte at @39).
+	// Construct a v3 NewOrder with blockLength = 39 (without ExecInst byte at @39 or DisplayQty at @40).
 	buf := allocMessage(TemplateNewOrder, SchemaIDApp, 3, 39)
 	b := buf[HeaderLength:]
 	binary.LittleEndian.PutUint64(b[0:8], 777)
@@ -543,9 +550,159 @@ func TestSBENewOrderV3BackwardsCompatDecode(t *testing.T) {
 		t.Fatalf("DecodeOE v3 NewOrder: %v", err)
 	}
 	ord, ok := msg.(*NewOrder)
-	if !ok || ord.ClOrdID != 777 || ord.Instrument != 3 || ord.Side != types.SideSell || ord.Qty != 25 || ord.Price.Lo != 12345 || ord.Tif != types.TifIOC || ord.ExecInst != 0 {
+	if !ok || ord.ClOrdID != 777 || ord.Instrument != 3 || ord.Side != types.SideSell || ord.Qty != 25 || ord.Price.Lo != 12345 || ord.Tif != types.TifIOC || ord.ExecInst != 0 || ord.DisplayQty != 0 {
 		t.Fatalf("unexpected decoded v3 NewOrder: %#v", msg)
 	}
+}
+
+func TestSBESchemaV6AndV5BackwardsCompat(t *testing.T) {
+	t.Run("SubscribeV5DecodesWithoutOrders", func(t *testing.T) {
+		buf := allocMessage(TemplateSubscribe, SchemaIDApp, 5, 5)
+		b := buf[HeaderLength:]
+		binary.LittleEndian.PutUint32(b[0:4], 42)
+		b[4] = uint8(types.SubScopeInstruments)
+		var err error
+		buf, err = appendGroupHeader(buf, 4, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var item [4]byte
+		binary.LittleEndian.PutUint32(item[:], 7)
+		buf = append(buf, item[:]...)
+		binary.LittleEndian.PutUint32(item[:], 9)
+		buf = append(buf, item[:]...)
+
+		msg, err := DecodeMD(buf)
+		if err != nil {
+			t.Fatalf("DecodeMD v5 Subscribe: %v", err)
+		}
+		sub, ok := msg.(*Subscribe)
+		if !ok || sub.RequestID != 42 || sub.Scope != types.SubScopeInstruments || sub.Orders || !reflect.DeepEqual(sub.Instruments, []uint32{7, 9}) {
+			t.Fatalf("unexpected v5 Subscribe: %#v", msg)
+		}
+	})
+
+	t.Run("SubscribeV6OrdersFlag", func(t *testing.T) {
+		for _, wantOrders := range []bool{false, true} {
+			raw, err := (&Subscribe{
+				RequestID:   11,
+				Scope:       types.SubScopeInstruments,
+				Orders:      wantOrders,
+				Instruments: []uint32{1, 2},
+			}).Encode()
+			if err != nil {
+				t.Fatalf("Encode: %v", err)
+			}
+			hdr, err := DecodeHeader(raw)
+			if err != nil {
+				t.Fatalf("DecodeHeader: %v", err)
+			}
+			if hdr.Version != 6 || hdr.BlockLength != 6 {
+				t.Fatalf("unexpected header: %+v", hdr)
+			}
+			msg, err := DecodeMD(raw)
+			if err != nil {
+				t.Fatalf("DecodeMD: %v", err)
+			}
+			sub, ok := msg.(*Subscribe)
+			if !ok || sub.Orders != wantOrders || !reflect.DeepEqual(sub.Instruments, []uint32{1, 2}) {
+				t.Fatalf("unexpected v6 Subscribe: %#v", msg)
+			}
+		}
+	})
+
+	t.Run("NewOrderV5BackwardsCompat", func(t *testing.T) {
+		buf := allocMessage(TemplateNewOrder, SchemaIDApp, 5, 40)
+		b := buf[HeaderLength:]
+		binary.LittleEndian.PutUint64(b[0:8], 888)
+		binary.LittleEndian.PutUint32(b[8:12], 4)
+		b[12] = uint8(types.SideBuy)
+		binary.LittleEndian.PutUint64(b[13:21], 50)
+		b[21] = uint8(types.OrdTypeLimit)
+		putTicks128(b, 22, types.Uint128FromUint64(3001))
+		b[38] = uint8(types.TifGTC)
+		b[39] = types.ExecInstPostOnly
+
+		msg, err := DecodeOE(buf)
+		if err != nil {
+			t.Fatalf("DecodeOE v5 NewOrder: %v", err)
+		}
+		ord, ok := msg.(*NewOrder)
+		if !ok || ord.ClOrdID != 888 || ord.ExecInst != types.ExecInstPostOnly || ord.DisplayQty != 0 {
+			t.Fatalf("unexpected v5 NewOrder: %#v", msg)
+		}
+	})
+
+	t.Run("OrderAcceptedV5AndV6", func(t *testing.T) {
+		// v5 frame (blockLength = 116) without DisplayQty.
+		buf5 := allocMessage(TemplateOrderAccepted, SchemaIDApp, 5, 116)
+		b5 := buf5[HeaderLength:]
+		putOrderHeader(b5, OrderHeader{OrderID: 5001, ClOrdID: 13, Instrument: 42, Side: types.SideBuy, Leaves: 10})
+		binary.LittleEndian.PutUint64(b5[87:95], 9)
+		binary.LittleEndian.PutUint32(b5[95:99], 3)
+		putTicks128(b5, 99, types.Uint128FromUint64(3001))
+		b5[115] = types.PositionSideLong.SBEUint8()
+
+		msg5, err := DecodeOE(buf5)
+		if err != nil {
+			t.Fatalf("DecodeOE v5 OrderAccepted: %v", err)
+		}
+		oa5, ok := msg5.(*OrderAccepted)
+		if !ok || oa5.OrderID != 5001 || oa5.PositionSide != types.PositionSideLong || oa5.DisplayQty != 0 {
+			t.Fatalf("unexpected v5 OrderAccepted: %#v", msg5)
+		}
+
+		// v6 frame with DisplayQty = 2 and extra future root block bytes (blockLength = 132).
+		buf6 := allocMessage(TemplateOrderAccepted, SchemaIDApp, 6, 132)
+		b6 := buf6[HeaderLength:]
+		putOrderHeader(b6, OrderHeader{OrderID: 5002, ClOrdID: 14, Instrument: 42, Side: types.SideBuy, Leaves: 10})
+		putTicks128(b6, 99, types.Uint128FromUint64(3001))
+		b6[115] = types.PositionSideShort.SBEUint8()
+		binary.LittleEndian.PutUint64(b6[116:124], 2)
+
+		msg6, err := DecodeOE(buf6)
+		if err != nil {
+			t.Fatalf("DecodeOE v6 OrderAccepted: %v", err)
+		}
+		oa6, ok := msg6.(*OrderAccepted)
+		if !ok || oa6.OrderID != 5002 || oa6.PositionSide != types.PositionSideShort || oa6.DisplayQty != 2 {
+			t.Fatalf("unexpected v6 OrderAccepted: %#v", msg6)
+		}
+	})
+
+	t.Run("BookOrdersWireLayoutAndErrors", func(t *testing.T) {
+		bo := &BookOrders{
+			FeedSeq:    100,
+			ReleaseT:   200,
+			Instrument: 42,
+			InstSeq:    7,
+			Part:       1,
+			LastPart:   true,
+			Orders: []BookOrder{
+				{Side: types.SideBuy, Price: types.Uint128FromUint64(3001), OrderID: 5001, Qty: 2},
+				{Side: types.SideBuy, Price: types.Uint128FromUint64(3001), OrderID: 5002, Qty: 4},
+			},
+		}
+		raw, err := bo.Encode()
+		if err != nil {
+			t.Fatalf("Encode BookOrders: %v", err)
+		}
+		// 8B header + 33B root + 4B group header + 2*33B entries = 111B.
+		if len(raw) != 8+33+4+2*33 {
+			t.Fatalf("BookOrders wire len = %d, want %d", len(raw), 8+33+4+2*33)
+		}
+		dec, err := DecodeMD(raw)
+		if err != nil {
+			t.Fatalf("DecodeMD BookOrders: %v", err)
+		}
+		if !reflect.DeepEqual(dec, bo) {
+			t.Fatalf("BookOrders roundtrip mismatch:\ngot:  %#v\nwant: %#v", dec, bo)
+		}
+		// Truncated BookOrders must return ErrBufferTooShort, not panic.
+		if _, err := DecodeMD(raw[:len(raw)-1]); !errors.Is(err, ErrBufferTooShort) {
+			t.Fatalf("expected ErrBufferTooShort for truncated BookOrders, got %v", err)
+		}
+	})
 }
 
 func dialLoopbackPair(t *testing.T) (clientConn net.Conn, serverConn net.Conn) {

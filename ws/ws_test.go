@@ -1780,3 +1780,155 @@ func TestSubscribeGreeksWireFrames(t *testing.T) {
 		}
 	}
 }
+
+func TestWSIcebergGoldenVectors(t *testing.T) {
+	t.Run("new_order_iceberg", func(t *testing.T) {
+		req := NewOrderReq{
+			Type:       "newOrder",
+			ReqID:      13,
+			ClOrdID:    13,
+			Instrument: 42,
+			Side:       "buy",
+			Qty:        10,
+			OrdType:    "limit",
+			Price:      types.Uint128FromUint64(3001),
+			Tif:        "gtc",
+			DisplayQty: 2,
+		}
+		raw, err := json.Marshal(req)
+		if err != nil {
+			t.Fatalf("Marshal new_order_iceberg: %v", err)
+		}
+		want := `{"type":"newOrder","reqId":"13","clOrdId":"13","instrument":42,"side":"buy","qty":"10","ordType":"limit","price":"3001","tif":"gtc","displayQty":"2"}`
+		if string(raw) != want {
+			t.Fatalf("new_order_iceberg = %s, want %s", raw, want)
+		}
+
+		// Plain order must omit displayQty.
+		req.DisplayQty = 0
+		plainRaw, err := json.Marshal(req)
+		if err != nil {
+			t.Fatalf("Marshal plain order: %v", err)
+		}
+		if strings.Contains(string(plainRaw), "displayQty") {
+			t.Fatalf("plain newOrder should omit displayQty: %s", plainRaw)
+		}
+	})
+
+	t.Run("open_order_iceberg", func(t *testing.T) {
+		raw := `{"type":"openOrder","seq":"121","t":"1806048000000000000","orderId":"5001","clOrdId":"12","session":2,"instrument":42,"side":"buy","displayQty":"2","price":"3001","leaves":"6","cumQty":"4","status":"partiallyFilled"}`
+		msg, err := DecodeServerMessage([]byte(raw))
+		if err != nil {
+			t.Fatalf("DecodeServerMessage(open_order_iceberg): %v", err)
+		}
+		oo, ok := msg.(*OpenOrderMsg)
+		if !ok {
+			t.Fatalf("expected *OpenOrderMsg, got %T", msg)
+		}
+		if oo.OrderID != 5001 || oo.ClOrdID != 12 || oo.DisplayQty != 2 || oo.Leaves != 6 || oo.CumQty != 4 || oo.Status != "partiallyFilled" {
+			t.Fatalf("unexpected OpenOrderMsg: %+v", oo)
+		}
+	})
+
+	t.Run("order_accepted_and_account_snapshot_iceberg", func(t *testing.T) {
+		accRaw := `{"type":"orderAccepted","acctSeq":"7","seq":"120","index":2,"t":"1806048000000000000","session":3,"replayed":false,"orderId":"5001","clOrdId":"13","instrument":42,"side":"buy","cumQty":"0","cumCash":"0","leaves":"10","status":"new","reqRef":"9","reqSession":3,"limit":"3001","displayQty":"2"}`
+		msg, err := DecodeServerMessage([]byte(accRaw))
+		if err != nil {
+			t.Fatalf("DecodeServerMessage(orderAccepted): %v", err)
+		}
+		oa, ok := msg.(*OrderAcceptedMsg)
+		if !ok || oa.OrderID != 5001 || oa.DisplayQty != 2 {
+			t.Fatalf("unexpected OrderAcceptedMsg: %+v", msg)
+		}
+
+		snapRaw := `{"type":"accountSnapshot","id":4,"seq":"121","t":"1806048000000000000","orders":[{"orderId":"5001","clOrdId":"13","session":2,"instrument":42,"side":"buy","displayQty":"2","price":"3001","leaves":"6","cumQty":"4","status":"partiallyFilled"}],"positions":[],"collateral":null,"liquidation":null}`
+		snapMsg, err := DecodeServerMessage([]byte(snapRaw))
+		if err != nil {
+			t.Fatalf("DecodeServerMessage(accountSnapshot): %v", err)
+		}
+		snap, ok := snapMsg.(*AccountSnapshotMsg)
+		if !ok || len(snap.Orders) != 1 || snap.Orders[0].DisplayQty != 2 {
+			t.Fatalf("unexpected AccountSnapshotMsg: %+v", snapMsg)
+		}
+	})
+}
+
+func TestSubscribeOrdersWireFramesAndDecode(t *testing.T) {
+	framesCh := make(chan string, 5)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+		ctx := r.Context()
+		if _, _, err := conn.Read(ctx); err != nil {
+			return
+		}
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"welcome","protocol":1,"feed":1,"heartbeatMs":5000,"account":7,"runId":"run-1","cashDecimals":6,"xyzQuantum":"0.001"}`))
+		for i := 0; i < 4; i++ {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			framesCh <- string(data)
+		}
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	client, _, err := Dial(ctx, DialOptions{URL: wsURL, Token: "tok", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	if err := client.Subscribe(ctx, 1, "instruments", []uint32{42}); err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	if err := client.SubscribeWithOrders(ctx, 2, "instruments", []uint32{42}, false); err != nil {
+		t.Fatalf("SubscribeWithOrders(false): %v", err)
+	}
+	if err := client.SubscribeWithOrders(ctx, 3, "instruments", []uint32{42}, true); err != nil {
+		t.Fatalf("SubscribeWithOrders(true): %v", err)
+	}
+	if err := client.SubscribeWithOptions(ctx, 4, "all", nil, &SubscribeOptions{Greeks: true, Orders: true}); err != nil {
+		t.Fatalf("SubscribeWithOptions(both): %v", err)
+	}
+
+	want := []string{
+		`{"type":"subscribe","id":1,"scope":"instruments","instruments":[42]}`,
+		`{"type":"subscribe","id":2,"scope":"instruments","instruments":[42]}`,
+		`{"type":"subscribe","id":3,"scope":"instruments","instruments":[42],"orders":true}`,
+		`{"type":"subscribe","id":4,"scope":"all","greeks":true,"orders":true}`,
+	}
+	for i, w := range want {
+		got := <-framesCh
+		if got != w {
+			t.Fatalf("frame %d = %s, want %s", i, got, w)
+		}
+	}
+
+	snapRaw := `{"type":"bookSnapshot","feedSeq":"10","releaseT":"100","instrument":42,"instSeq":"1","part":0,"lastPart":true,"levels":[{"side":"bid","price":"3001","qty":"6","orders":[{"orderId":"5001","qty":"2"},{"orderId":"5002","qty":"4"}]}]}`
+	msg, err := DecodeServerMessage([]byte(snapRaw))
+	if err != nil {
+		t.Fatalf("DecodeServerMessage(bookSnapshot): %v", err)
+	}
+	snap, ok := msg.(*BookSnapshotMsg)
+	if !ok || len(snap.Levels) != 1 || len(snap.Levels[0].Orders) != 2 || snap.Levels[0].Orders[0].OrderID != 5001 || snap.Levels[0].Orders[1].Qty != 4 {
+		t.Fatalf("unexpected BookSnapshotMsg: %+v", msg)
+	}
+
+	deltaRaw := `{"type":"bookDelta","feedSeq":"11","releaseT":"101","instrument":42,"instSeq":"2","levels":[{"side":"bid","price":"3001","qty":"4","orders":[{"orderId":"5002","qty":"4"}]}]}`
+	dmsg, err := DecodeServerMessage([]byte(deltaRaw))
+	if err != nil {
+		t.Fatalf("DecodeServerMessage(bookDelta): %v", err)
+	}
+	delta, ok := dmsg.(*BookDeltaMsg)
+	if !ok || len(delta.Levels) != 1 || len(delta.Levels[0].Orders) != 1 || delta.Levels[0].Orders[0].OrderID != 5002 {
+		t.Fatalf("unexpected BookDeltaMsg: %+v", dmsg)
+	}
+}

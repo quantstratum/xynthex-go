@@ -33,6 +33,7 @@ type NewOrderSingleRequest struct {
 	StopPx        string // exact decimal USDC trigger level
 	TimeInForce   string // "1"=GTC, "3"=IOC, "4"=FOK
 	ExecInst      string // "6"=post-only, "E"=reduce-only, "6 E"=both
+	MaxFloor      uint64 // optional tag 111: iceberg display quantity in lots (omitted when 0)
 	PositionSide  types.PositionSide
 	TriggerSource *types.TriggerSource
 	OcoGroup      *uint64 // optional tag 20021: shared OCO group identifier across sibling legs (absent/"0" for none)
@@ -64,6 +65,7 @@ type OrderCancelReplaceRequest struct {
 	OrderQty     uint64
 	Price        string
 	TimeInForce  string // optional "1"
+	MaxFloor     uint64 // optional tag 111: restate iceberg display quantity in lots (omitted when 0)
 	TransactTime time.Time
 }
 
@@ -205,6 +207,7 @@ type ExecutionReportMessage struct {
 	StopPx         string
 	TimeInForce    string
 	ExecInst       string
+	MaxFloor       string
 	LastQty        string
 	LastPx         string
 	LeavesQty      string
@@ -443,6 +446,7 @@ func ParseMessage(raw *RawMessage) (Message, error) {
 			StopPx:         raw.GetString(TagStopPx),
 			TimeInForce:    raw.GetString(TagTimeInForce),
 			ExecInst:       raw.GetString(TagExecInst),
+			MaxFloor:       raw.GetString(TagMaxFloor),
 			LastQty:        raw.GetString(TagLastQty),
 			LastPx:         raw.GetString(TagLastPx),
 			LeavesQty:      raw.GetString(TagLeavesQty),
