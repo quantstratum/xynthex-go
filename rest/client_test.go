@@ -1388,3 +1388,121 @@ func TestStatusArbitrage(t *testing.T) {
 		t.Fatalf("unexpected ArbitragePackages: %+v", st.Arbitrage)
 	}
 }
+
+func TestRESTIcebergDisplayQty(t *testing.T) {
+	var payloads []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/orders":
+			var raw json.RawMessage
+			_ = json.NewDecoder(r.Body).Decode(&raw)
+			payloads = append(payloads, string(raw))
+			_, _ = w.Write([]byte(`{"outcome":"accepted","orderId":"5001","clOrdId":"13","status":"new","cumQty":"0","leaves":"10","reports":[{"type":"orderAccepted","acctSeq":"7","seq":"120","index":2,"t":"1806048000000000000","session":3,"replayed":false,"orderId":"5001","clOrdId":"13","instrument":42,"side":"buy","cumQty":"0","cumCash":"0","leaves":"10","status":"new","reqRef":"9","reqSession":3,"limit":"3001","displayQty":"2"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/orders":
+			_, _ = w.Write([]byte(`{"orders":[{"orderId":"5001","clOrdId":"13","session":3,"instrument":42,"side":"buy","displayQty":"2","price":"3001","leaves":"10","cumQty":"0","status":"new"},{"orderId":"5002","clOrdId":"14","session":3,"instrument":42,"side":"sell","price":"3005","leaves":"5","cumQty":"0","status":"new"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(WithBaseURL(srv.URL), WithToken("tok"), WithHTTPClient(srv.Client()))
+	ctx := context.Background()
+	px := types.Uint128FromUint64(3001)
+
+	// Plain order must omit displayQty.
+	if _, err := c.PlaceOrder(ctx, NewOrderBody{
+		ClOrdID: 12,
+		Symbol:  "XYZ-PERP",
+		Side:    types.SideBuy.WSString(),
+		Qty:     10,
+		OrdType: types.OrdTypeLimit.WSString(),
+		Price:   &px,
+		Tif:     types.TifGTC.WSString(),
+	}); err != nil {
+		t.Fatalf("PlaceOrder plain: %v", err)
+	}
+	if strings.Contains(payloads[0], "displayQty") {
+		t.Fatalf("plain order should omit displayQty: %s", payloads[0])
+	}
+
+	// Iceberg order emits displayQty as a decimal string.
+	if _, err := c.PlaceOrder(ctx, NewOrderBody{
+		ClOrdID:    13,
+		Symbol:     "XYZ-PERP",
+		Side:       types.SideBuy.WSString(),
+		Qty:        10,
+		OrdType:    types.OrdTypeLimit.WSString(),
+		Price:      &px,
+		Tif:        types.TifGTC.WSString(),
+		DisplayQty: 2,
+	}); err != nil {
+		t.Fatalf("PlaceOrder iceberg: %v", err)
+	}
+	if !strings.Contains(payloads[1], `"displayQty":"2"`) {
+		t.Fatalf("iceberg order missing displayQty=2: %s", payloads[1])
+	}
+
+	orders, err := c.Orders(ctx)
+	if err != nil {
+		t.Fatalf("Orders: %v", err)
+	}
+	if len(orders.Orders) != 2 || orders.Orders[0].DisplayQty != 2 || orders.Orders[1].DisplayQty != 0 {
+		t.Fatalf("unexpected Orders response: %+v", orders.Orders)
+	}
+}
+
+func TestRESTBookWithOrders(t *testing.T) {
+	var rawQueries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/book/42" {
+			http.NotFound(w, r)
+			return
+		}
+		rawQueries = append(rawQueries, r.URL.RawQuery)
+		if r.URL.Query().Get("orders") == "true" {
+			_, _ = w.Write([]byte(`{"book":{"type":"bookSnapshot","feedSeq":"42","releaseT":"1000000","instrument":42,"instSeq":"7","part":0,"lastPart":true,"levels":[{"side":"bid","price":"3001","qty":"6","orders":[{"orderId":"5001","qty":"2"},{"orderId":"5002","qty":"4"}]},{"side":"ask","price":"3005","qty":"3","orders":[{"orderId":"5003","qty":"3"}]}]},"feedSeq":"42","releaseT":"1000000"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"book":{"type":"bookSnapshot","feedSeq":"42","releaseT":"1000000","instrument":42,"instSeq":"7","part":0,"lastPart":true,"levels":[{"side":"bid","price":"3001","qty":"6"}]},"feedSeq":"42","releaseT":"1000000"}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(WithBaseURL(srv.URL), WithToken("tok"), WithHTTPClient(srv.Client()))
+	ctx := context.Background()
+
+	b1, err := c.Book(ctx, 42)
+	if err != nil {
+		t.Fatalf("Book: %v", err)
+	}
+	if len(b1.Book.Levels) != 1 || len(b1.Book.Levels[0].Orders) != 0 {
+		t.Fatalf("unexpected plain Book response: %+v", b1)
+	}
+
+	if _, err := c.BookWithOptions(ctx, 42, &BookOptions{Orders: false}); err != nil {
+		t.Fatalf("BookWithOptions(false): %v", err)
+	}
+
+	b2, err := c.BookWithOrders(ctx, 42)
+	if err != nil {
+		t.Fatalf("BookWithOrders: %v", err)
+	}
+	if len(b2.Book.Levels) != 2 {
+		t.Fatalf("expected 2 levels, got %d", len(b2.Book.Levels))
+	}
+	bidOrders := b2.Book.Levels[0].Orders
+	if len(bidOrders) != 2 || bidOrders[0].OrderID != 5001 || bidOrders[0].Qty != 2 || bidOrders[1].OrderID != 5002 || bidOrders[1].Qty != 4 {
+		t.Fatalf("unexpected bid level orders: %+v", bidOrders)
+	}
+
+	wantQueries := []string{"", "", "orders=true"}
+	if len(rawQueries) != len(wantQueries) {
+		t.Fatalf("got queries %v, want %v", rawQueries, wantQueries)
+	}
+	for i := range wantQueries {
+		if rawQueries[i] != wantQueries[i] {
+			t.Fatalf("query[%d] = %q, want %q", i, rawQueries[i], wantQueries[i])
+		}
+	}
+}

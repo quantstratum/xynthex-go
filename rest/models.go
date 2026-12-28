@@ -320,11 +320,25 @@ type FundingAnswer struct {
 	ReleaseT   types.U64         `json:"releaseT"`
 }
 
+// LevelOrder is one resting order in a book level's FIFO queue (ADR 0032).
+type LevelOrder struct {
+	OrderID types.U64 `json:"orderId"`
+	Qty     types.U64 `json:"qty"`
+}
+
+// BookOptions carries optional query parameters for GET /api/v1/book/{id}.
+type BookOptions struct {
+	// Orders requests each price level's FIFO order queue (orders=true).
+	// When false, orders is omitted from the query string.
+	Orders bool
+}
+
 // BookLevel is one price level in an order book snapshot or delta.
 type BookLevel struct {
-	Side  string        `json:"side"`
-	Price types.Uint128 `json:"price"`
-	Qty   types.U64     `json:"qty"`
+	Side   string        `json:"side"`
+	Price  types.Uint128 `json:"price"`
+	Qty    types.U64     `json:"qty"`
+	Orders []LevelOrder  `json:"orders,omitempty"`
 }
 
 // BookSnapshot is an L2 order book snapshot.
@@ -476,6 +490,7 @@ type OpenOrder struct {
 	Instrument   uint32             `json:"instrument"`
 	Side         string             `json:"side"`
 	PositionSide types.PositionSide `json:"positionSide,omitempty"`
+	DisplayQty   types.U64          `json:"displayQty,omitempty"`
 	Price        types.Uint128      `json:"price"`
 	Leaves       types.U64          `json:"leaves"`
 	CumQty       types.U64          `json:"cumQty"`
@@ -500,6 +515,7 @@ type NewOrderBody struct {
 	PostOnly     bool               `json:"postOnly,omitempty"`
 	ReduceOnly   bool               `json:"reduceOnly,omitempty"`
 	PositionSide types.PositionSide `json:"positionSide,omitempty"`
+	DisplayQty   types.U64          `json:"displayQty,omitempty"`
 }
 
 // ReplaceBody is the request body for PUT /api/v1/orders/{orderId} and PUT /api/v1/client-orders/{clOrdId}.

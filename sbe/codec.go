@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-// Package sbe implements wire-exact SBE 1.0 (schema 22617 v5) and FIXP
+// Package sbe implements wire-exact SBE 1.0 (schema 22617 v6) and FIXP
 // (schema 2748 v0) codecs and TLS clients for Xynthex SBE Market Data (:9880)
 // and SBE Order Entry (:9879).
 package sbe
@@ -28,7 +28,7 @@ const (
 	HeaderLength = 8
 
 	SchemaIDApp       uint16 = 22617
-	SchemaVersionApp  uint16 = 5
+	SchemaVersionApp  uint16 = 6
 	SchemaIDFIXP      uint16 = 2748
 	SchemaVersionFIXP uint16 = 0
 )

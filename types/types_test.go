@@ -151,13 +151,13 @@ func TestDec128RoundTrip(t *testing.T) {
 }
 
 func TestReasonCodes(t *testing.T) {
-	if XynthexServerVersion != "1.2.80" {
-		t.Fatalf("XynthexServerVersion = %q, want 1.2.80", XynthexServerVersion)
+	if XynthexServerVersion != "1.2.83" {
+		t.Fatalf("XynthexServerVersion = %q, want 1.2.83", XynthexServerVersion)
 	}
 	if WSCloseReasonTakenOver != "takenOver" {
 		t.Fatalf("WSCloseReasonTakenOver = %q, want takenOver", WSCloseReasonTakenOver)
 	}
-	for code := ReasonCode(0); code <= ReasonPositionSide; code++ {
+	for code := ReasonCode(0); code <= ReasonInvalidDisplayQty; code++ {
 		name := code.String()
 		parsed, ok := ParseReasonCode(name)
 		if !ok || parsed != code {
@@ -175,6 +175,15 @@ func TestReasonCodes(t *testing.T) {
 	}
 	if ReasonPositionSide != 35 || ReasonPositionSide.String() != "PositionSide" {
 		t.Fatalf("unexpected ReasonPositionSide: %d / %q", ReasonPositionSide, ReasonPositionSide.String())
+	}
+	if ReasonInvalidDisplayQty != 36 || ReasonInvalidDisplayQty.String() != "InvalidDisplayQty" {
+		t.Fatalf("unexpected ReasonInvalidDisplayQty: %d / %q", ReasonInvalidDisplayQty, ReasonInvalidDisplayQty.String())
+	}
+	if Uint128FromUint64(10).Cmp(Uint128FromUint64(20)) != -1 ||
+		Uint128FromUint64(20).Cmp(Uint128FromUint64(10)) != 1 ||
+		Uint128FromUint64(10).Cmp(Uint128FromUint64(10)) != 0 ||
+		(Uint128{Hi: 1, Lo: 0}).Cmp(Uint128{Hi: 0, Lo: ^uint64(0)}) != 1 {
+		t.Fatalf("Uint128.Cmp failed")
 	}
 	parsed, ok := ParseReasonCode("InvalidPrice:zero tick")
 	if !ok || parsed != ReasonInvalidPrice {

@@ -65,6 +65,7 @@ const (
 	TagCxlRejReason            = 102
 	TagOrdRejReason            = 103
 	TagHeartBtInt              = 108
+	TagMaxFloor                = 111
 	TagTestReqID               = 112
 	TagGapFillFlag             = 123
 	TagResetSeqNumFlag         = 141

@@ -9,7 +9,7 @@ import (
 	"github.com/quantstratum/xynthex-go/types"
 )
 
-// SBE-MD template IDs (Schema 22617, Version 4, IDs 1..24).
+// SBE-MD template IDs (Schema 22617, Version 6, IDs 1..25).
 const (
 	TemplateMdLogon              uint16 = 1
 	TemplateMdLogonAck           uint16 = 2
@@ -35,9 +35,10 @@ const (
 	TemplateRunStatus            uint16 = 22
 	TemplateRunEnded             uint16 = 23
 	TemplateDefinitionsEnd       uint16 = 24
+	TemplateBookOrders           uint16 = 25
 )
 
-// MDMessage is implemented by all decoded SBE Market Data messages (templates 1..24).
+// MDMessage is implemented by all decoded SBE Market Data messages (templates 1..25).
 type MDMessage interface {
 	MDTemplateID() uint16
 }
@@ -94,18 +95,36 @@ func (m *MdLogonReject) Encode() ([]byte, error) {
 	return buf, nil
 }
 
-// Subscribe (template 4, blockLength 5) + group instruments (4B each).
+// Subscribe (template 4, blockLength 6 in schema v6; 5 in v5 and earlier) + group instruments (4B each).
 type Subscribe struct {
 	RequestID   uint32
 	Scope       types.SubScope
+	Orders      bool // sinceVersion 6: 1 requests BookOrders (25) queues after snapshots and deltas
 	Instruments []uint32
 }
 
 func (m *Subscribe) MDTemplateID() uint16 { return TemplateSubscribe }
 
-// Encode serializes Subscribe to SBE bytes.
+// Encode serializes Subscribe to SBE bytes (schema v6, blockLength 6).
 func (m *Subscribe) Encode() ([]byte, error) {
-	return encodeSubUnsub(TemplateSubscribe, m.RequestID, m.Scope, m.Instruments)
+	buf := allocMessage(TemplateSubscribe, SchemaIDApp, SchemaVersionApp, 6)
+	b := buf[HeaderLength:]
+	binary.LittleEndian.PutUint32(b[0:4], m.RequestID)
+	b[4] = uint8(m.Scope)
+	if m.Orders {
+		b[5] = 1
+	}
+	var err error
+	buf, err = appendGroupHeader(buf, 4, len(m.Instruments))
+	if err != nil {
+		return nil, err
+	}
+	var item [4]byte
+	for _, id := range m.Instruments {
+		binary.LittleEndian.PutUint32(item[:], id)
+		buf = append(buf, item[:]...)
+	}
+	return buf, nil
 }
 
 // Unsubscribe (template 5, blockLength 5) + group instruments (4B each).
@@ -119,21 +138,17 @@ func (m *Unsubscribe) MDTemplateID() uint16 { return TemplateUnsubscribe }
 
 // Encode serializes Unsubscribe to SBE bytes.
 func (m *Unsubscribe) Encode() ([]byte, error) {
-	return encodeSubUnsub(TemplateUnsubscribe, m.RequestID, m.Scope, m.Instruments)
-}
-
-func encodeSubUnsub(templateID uint16, reqID uint32, scope types.SubScope, instruments []uint32) ([]byte, error) {
-	buf := allocMessage(templateID, SchemaIDApp, SchemaVersionApp, 5)
+	buf := allocMessage(TemplateUnsubscribe, SchemaIDApp, SchemaVersionApp, 5)
 	b := buf[HeaderLength:]
-	binary.LittleEndian.PutUint32(b[0:4], reqID)
-	b[4] = uint8(scope)
+	binary.LittleEndian.PutUint32(b[0:4], m.RequestID)
+	b[4] = uint8(m.Scope)
 	var err error
-	buf, err = appendGroupHeader(buf, 4, len(instruments))
+	buf, err = appendGroupHeader(buf, 4, len(m.Instruments))
 	if err != nil {
 		return nil, err
 	}
 	var item [4]byte
-	for _, id := range instruments {
+	for _, id := range m.Instruments {
 		binary.LittleEndian.PutUint32(item[:], id)
 		buf = append(buf, item[:]...)
 	}
@@ -677,7 +692,56 @@ func (m *DefinitionsEnd) Encode() ([]byte, error) {
 	return buf, nil
 }
 
-// DecodeMD decodes any SBE Market Data message (schema 22617, templates 1..24).
+// BookOrder is one repeating-group entry (33B) in BookOrders (template 25).
+type BookOrder struct {
+	Side    types.Side
+	Price   types.Uint128
+	OrderID uint64
+	Qty     uint64
+}
+
+// BookOrders (template 25, blockLength 33, sinceVersion 6) + group orders (33B each).
+type BookOrders struct {
+	FeedSeq    uint64
+	ReleaseT   uint64
+	Instrument uint32
+	InstSeq    uint64
+	Part       uint32
+	LastPart   bool
+	Orders     []BookOrder
+}
+
+func (m *BookOrders) MDTemplateID() uint16 { return TemplateBookOrders }
+
+// Encode serializes BookOrders to SBE bytes.
+func (m *BookOrders) Encode() ([]byte, error) {
+	buf := allocMessage(TemplateBookOrders, SchemaIDApp, SchemaVersionApp, 33)
+	b := buf[HeaderLength:]
+	binary.LittleEndian.PutUint64(b[0:8], m.FeedSeq)
+	binary.LittleEndian.PutUint64(b[8:16], m.ReleaseT)
+	binary.LittleEndian.PutUint32(b[16:20], m.Instrument)
+	binary.LittleEndian.PutUint64(b[20:28], m.InstSeq)
+	binary.LittleEndian.PutUint32(b[28:32], m.Part)
+	if m.LastPart {
+		b[32] = 1
+	}
+	var err error
+	buf, err = appendGroupHeader(buf, 33, len(m.Orders))
+	if err != nil {
+		return nil, err
+	}
+	var entry [33]byte
+	for _, ord := range m.Orders {
+		entry[0] = uint8(ord.Side)
+		putTicks128(entry[:], 1, ord.Price)
+		binary.LittleEndian.PutUint64(entry[17:25], ord.OrderID)
+		binary.LittleEndian.PutUint64(entry[25:33], ord.Qty)
+		buf = append(buf, entry[:]...)
+	}
+	return buf, nil
+}
+
+// DecodeMD decodes any SBE Market Data message (schema 22617, templates 1..25).
 func DecodeMD(src []byte) (MDMessage, error) {
 	hdr, err := DecodeHeader(src)
 	if err != nil {
@@ -721,12 +785,16 @@ func DecodeMD(src []byte) (MDMessage, error) {
 		return &MdLogonReject{Reason: types.ReasonCode(binary.LittleEndian.Uint16(b[0:2]))}, nil
 
 	case TemplateSubscribe, TemplateUnsubscribe:
-		_, b, off, err := validateRootBlock(src, SchemaIDApp, hdr.TemplateID, 5)
+		h, b, off, err := validateRootBlock(src, SchemaIDApp, hdr.TemplateID, 5)
 		if err != nil {
 			return nil, err
 		}
 		reqID := binary.LittleEndian.Uint32(b[0:4])
 		scope := types.SubScope(b[4])
+		orders := false
+		if hdr.TemplateID == TemplateSubscribe && h.Version >= 6 && len(b) >= 6 {
+			orders = b[5] != 0
+		}
 		blkLen, count, pos, err := readGroupHeader(src, off)
 		if err != nil {
 			return nil, err
@@ -743,7 +811,7 @@ func DecodeMD(src []byte) (MDMessage, error) {
 			pos += blkLen
 		}
 		if hdr.TemplateID == TemplateSubscribe {
-			return &Subscribe{RequestID: reqID, Scope: scope, Instruments: insts}, nil
+			return &Subscribe{RequestID: reqID, Scope: scope, Orders: orders, Instruments: insts}, nil
 		}
 		return &Unsubscribe{RequestID: reqID, Scope: scope, Instruments: insts}, nil
 
@@ -1063,6 +1131,48 @@ func DecodeMD(src []byte) (MDMessage, error) {
 		return &DefinitionsEnd{
 			RequestID: binary.LittleEndian.Uint32(b[0:4]),
 			DefSeq:    binary.LittleEndian.Uint64(b[4:12]),
+		}, nil
+
+	case TemplateBookOrders:
+		_, b, off, err := validateRootBlock(src, SchemaIDApp, TemplateBookOrders, 33)
+		if err != nil {
+			return nil, err
+		}
+		feedSeq := binary.LittleEndian.Uint64(b[0:8])
+		releaseT := binary.LittleEndian.Uint64(b[8:16])
+		inst := binary.LittleEndian.Uint32(b[16:20])
+		instSeq := binary.LittleEndian.Uint64(b[20:28])
+		part := binary.LittleEndian.Uint32(b[28:32])
+		lastPart := b[32] != 0
+		blkLen, count, pos, err := readGroupHeader(src, off)
+		if err != nil {
+			return nil, err
+		}
+		if blkLen < 33 {
+			return nil, ErrBufferTooShort
+		}
+		orders := make([]BookOrder, 0, count)
+		for i := 0; i < count; i++ {
+			if pos+blkLen > len(src) {
+				return nil, ErrBufferTooShort
+			}
+			eb := src[pos : pos+blkLen]
+			orders = append(orders, BookOrder{
+				Side:    types.Side(eb[0]),
+				Price:   getTicks128(eb, 1),
+				OrderID: binary.LittleEndian.Uint64(eb[17:25]),
+				Qty:     binary.LittleEndian.Uint64(eb[25:33]),
+			})
+			pos += blkLen
+		}
+		return &BookOrders{
+			FeedSeq:    feedSeq,
+			ReleaseT:   releaseT,
+			Instrument: inst,
+			InstSeq:    instSeq,
+			Part:       part,
+			LastPart:   lastPart,
+			Orders:     orders,
 		}, nil
 
 	default:

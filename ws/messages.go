@@ -34,6 +34,7 @@ type SubscribeReq struct {
 	Scope       string   `json:"scope"`
 	Instruments []uint32 `json:"instruments,omitempty"`
 	Greeks      bool     `json:"greeks,omitempty"`
+	Orders      bool     `json:"orders,omitempty"`
 }
 
 // UnsubscribeReq unsubscribes from a market-data scope.
@@ -71,6 +72,7 @@ type NewOrderReq struct {
 	PostOnly     bool               `json:"postOnly,omitempty"`
 	ReduceOnly   bool               `json:"reduceOnly,omitempty"`
 	PositionSide types.PositionSide `json:"positionSide,omitempty"`
+	DisplayQty   types.U64          `json:"displayQty,omitempty"`
 }
 
 // CancelOrderReq cancels a live order by orderId or clOrdId.
@@ -437,6 +439,7 @@ type OrderAcceptedMsg struct {
 	ReqRef     types.U64     `json:"reqRef"`
 	ReqSession uint32        `json:"reqSession"`
 	Limit      types.Uint128 `json:"limit"`
+	DisplayQty types.U64     `json:"displayQty,omitempty"`
 }
 
 func (m *OrderAcceptedMsg) MessageType() string { return "orderAccepted" }

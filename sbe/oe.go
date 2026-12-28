@@ -9,7 +9,7 @@ import (
 	"github.com/quantstratum/xynthex-go/types"
 )
 
-// SBE-OE template IDs (Schema 22617, Version 5, IDs 100..130).
+// SBE-OE template IDs (Schema 22617, Version 6, IDs 100..130).
 const (
 	TemplateCredentials         uint16 = 100
 	TemplateNewOrder            uint16 = 101
@@ -137,7 +137,7 @@ func (m *Credentials) Encode() ([]byte, error) {
 	return appendVarBytes(buf, []byte(m.Secret))
 }
 
-// NewOrder (template 101, blockLength 40 in schema v4; 39 in v3).
+// NewOrder (template 101, blockLength 48 in schema v6; 40 in v4/v5; 39 in v3).
 type NewOrder struct {
 	ClOrdID    uint64
 	Instrument uint32
@@ -147,13 +147,14 @@ type NewOrder struct {
 	Price      types.Uint128
 	Tif        types.Tif
 	ExecInst   uint8
+	DisplayQty uint64 // sinceVersion 6: iceberg visible lots; 0 for plain order
 }
 
 func (m *NewOrder) OETemplateID() uint16 { return TemplateNewOrder }
 
-// Encode serializes NewOrder to SBE bytes.
+// Encode serializes NewOrder to SBE bytes (schema v6, blockLength 48).
 func (m *NewOrder) Encode() ([]byte, error) {
-	buf := allocMessage(TemplateNewOrder, SchemaIDApp, SchemaVersionApp, 40)
+	buf := allocMessage(TemplateNewOrder, SchemaIDApp, SchemaVersionApp, 48)
 	b := buf[HeaderLength:]
 	binary.LittleEndian.PutUint64(b[0:8], m.ClOrdID)
 	binary.LittleEndian.PutUint32(b[8:12], m.Instrument)
@@ -163,6 +164,7 @@ func (m *NewOrder) Encode() ([]byte, error) {
 	putTicks128(b, 22, m.Price)
 	b[38] = uint8(m.Tif)
 	b[39] = m.ExecInst
+	binary.LittleEndian.PutUint64(b[40:48], m.DisplayQty)
 	return buf, nil
 }
 
@@ -325,26 +327,28 @@ func (m *SessionInfo) Encode() ([]byte, error) {
 	return buf, nil
 }
 
-// OrderAccepted (template 111, blockLength 116 in schema v5; 115 in v4).
+// OrderAccepted (template 111, blockLength 124 in schema v6; 116 in v5; 115 in v4).
 type OrderAccepted struct {
 	OrderHeader
 	ReqRef       uint64
 	ReqSession   uint32
 	Limit        types.Uint128
 	PositionSide types.PositionSide
+	DisplayQty   uint64 // sinceVersion 6: iceberg visible lots; 0 for plain order
 }
 
 func (m *OrderAccepted) OETemplateID() uint16 { return TemplateOrderAccepted }
 
-// Encode serializes OrderAccepted to SBE bytes.
+// Encode serializes OrderAccepted to SBE bytes (schema v6, blockLength 124).
 func (m *OrderAccepted) Encode() ([]byte, error) {
-	buf := allocMessage(TemplateOrderAccepted, SchemaIDApp, SchemaVersionApp, 116)
+	buf := allocMessage(TemplateOrderAccepted, SchemaIDApp, SchemaVersionApp, 124)
 	b := buf[HeaderLength:]
 	putOrderHeader(b, m.OrderHeader)
 	binary.LittleEndian.PutUint64(b[87:95], m.ReqRef)
 	binary.LittleEndian.PutUint32(b[95:99], m.ReqSession)
 	putTicks128(b, 99, m.Limit)
 	b[115] = m.PositionSide.SBEUint8()
+	binary.LittleEndian.PutUint64(b[116:124], m.DisplayQty)
 	return buf, nil
 }
 
@@ -847,13 +851,17 @@ func DecodeOE(src []byte) (OEMessage, error) {
 		}, nil
 
 	case TemplateNewOrder:
-		_, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateNewOrder, 39)
+		h, b, _, err := validateRootBlock(src, SchemaIDApp, TemplateNewOrder, 39)
 		if err != nil {
 			return nil, err
 		}
 		var execInst uint8
 		if len(b) >= 40 {
 			execInst = b[39]
+		}
+		var displayQty uint64
+		if h.Version >= 6 && len(b) >= 48 {
+			displayQty = binary.LittleEndian.Uint64(b[40:48])
 		}
 		return &NewOrder{
 			ClOrdID:    binary.LittleEndian.Uint64(b[0:8]),
@@ -864,6 +872,7 @@ func DecodeOE(src []byte) (OEMessage, error) {
 			Price:      getTicks128(b, 22),
 			Tif:        types.Tif(b[38]),
 			ExecInst:   execInst,
+			DisplayQty: displayQty,
 		}, nil
 
 	case TemplateCancelOrder:
@@ -963,12 +972,17 @@ func DecodeOE(src []byte) (OEMessage, error) {
 		if err != nil {
 			return nil, err
 		}
+		var displayQty uint64
+		if h.Version >= 6 && len(b) >= 124 {
+			displayQty = binary.LittleEndian.Uint64(b[116:124])
+		}
 		return &OrderAccepted{
 			OrderHeader:  getOrderHeader(b),
 			ReqRef:       binary.LittleEndian.Uint64(b[87:95]),
 			ReqSession:   binary.LittleEndian.Uint32(b[95:99]),
 			Limit:        getTicks128(b, 99),
 			PositionSide: ps,
+			DisplayQty:   displayQty,
 		}, nil
 
 	case TemplateOrderRejected:

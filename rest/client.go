@@ -292,9 +292,25 @@ func (c *Client) Funding(ctx context.Context, id uint32) (*FundingAnswer, error)
 
 // Book fetches the L2 order book snapshot for an instrument (GET /api/v1/book/{id}).
 func (c *Client) Book(ctx context.Context, id uint32) (*BookAnswer, error) {
+	return c.BookWithOptions(ctx, id, nil)
+}
+
+// BookWithOrders fetches the order book snapshot with each level's FIFO order queue
+// (GET /api/v1/book/{id}?orders=true).
+func (c *Client) BookWithOrders(ctx context.Context, id uint32) (*BookAnswer, error) {
+	return c.BookWithOptions(ctx, id, &BookOptions{Orders: true})
+}
+
+// BookWithOptions fetches the order book snapshot for an instrument with optional
+// query parameters (GET /api/v1/book/{id}).
+func (c *Client) BookWithOptions(ctx context.Context, id uint32, opts *BookOptions) (*BookAnswer, error) {
+	q := url.Values{}
+	if opts != nil && opts.Orders {
+		q.Set("orders", "true")
+	}
 	path := "/api/v1/book/" + strconv.FormatUint(uint64(id), 10)
 	var out BookAnswer
-	if err := c.getJSON(ctx, path, nil, true, &out); err != nil {
+	if err := c.getJSON(ctx, path, q, true, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

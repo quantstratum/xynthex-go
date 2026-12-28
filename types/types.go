@@ -16,7 +16,7 @@ import (
 
 // XynthexServerVersion is the target Xynthex server release that this client
 // version is built and verified against.
-const XynthexServerVersion = "1.2.80"
+const XynthexServerVersion = "1.2.83"
 
 // Default production endpoints for Xynthex gateways (all TLS).
 const (
@@ -138,6 +138,24 @@ func ParseUint128(s string) (Uint128, error) {
 // IsZero reports whether the value equals zero.
 func (u Uint128) IsZero() bool {
 	return u.Lo == 0 && u.Hi == 0
+}
+
+// Cmp compares u and other and returns -1 if u < other, 0 if u == other,
+// or +1 if u > other.
+func (u Uint128) Cmp(other Uint128) int {
+	if u.Hi < other.Hi {
+		return -1
+	}
+	if u.Hi > other.Hi {
+		return 1
+	}
+	if u.Lo < other.Lo {
+		return -1
+	}
+	if u.Lo > other.Lo {
+		return 1
+	}
+	return 0
 }
 
 // BigInt returns an exact *big.Int copy of u.
@@ -367,10 +385,10 @@ func (d *Dec128) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ReasonCode is the unified S1 rejection reason code (0..35) across all Xynthex gateways.
+// ReasonCode is the unified S1 rejection reason code (0..36) across all Xynthex gateways.
 type ReasonCode uint16
 
-// Unified S1 reason codes (0..35).
+// Unified S1 reason codes (0..36).
 const (
 	ReasonUnknownInstrument       ReasonCode = 0
 	ReasonNotActive               ReasonCode = 1
@@ -408,9 +426,10 @@ const (
 	ReasonReduceOnlyWouldIncrease ReasonCode = 33
 	ReasonUnknownPosition         ReasonCode = 34
 	ReasonPositionSide            ReasonCode = 35
+	ReasonInvalidDisplayQty       ReasonCode = 36
 )
 
-var reasonNames = [36]string{
+var reasonNames = [37]string{
 	ReasonUnknownInstrument:       "UnknownInstrument",
 	ReasonNotActive:               "NotActive",
 	ReasonDuplicateClOrdID:        "DuplicateClOrdId",
@@ -447,6 +466,7 @@ var reasonNames = [36]string{
 	ReasonReduceOnlyWouldIncrease: "ReduceOnlyWouldIncrease",
 	ReasonUnknownPosition:         "UnknownPosition",
 	ReasonPositionSide:            "PositionSide",
+	ReasonInvalidDisplayQty:       "InvalidDisplayQty",
 }
 
 // String returns the canonical S1 name for the reason code.

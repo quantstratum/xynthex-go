@@ -419,6 +419,10 @@ type SubscribeOptions struct {
 	// and "all" scopes) or on accountSnapshot and collateral frames (for the
 	// "account" scope). When false, "greeks" is omitted from the wire frame.
 	Greeks bool
+	// Orders requests each price level's FIFO order queue on bookSnapshot and
+	// bookDelta frames (for "instruments" and "all" scopes). When false,
+	// "orders" is omitted from the wire frame.
+	Orders bool
 }
 
 // Subscribe subscribes to a market-data or account scope.
@@ -433,6 +437,12 @@ func (c *Client) SubscribeWithGreeks(ctx context.Context, id uint32, scope strin
 	return c.SubscribeWithOptions(ctx, id, scope, instruments, &SubscribeOptions{Greeks: greeks})
 }
 
+// SubscribeWithOrders subscribes to a market-data scope with optional per-level
+// FIFO order queues. When orders is false, "orders" is omitted from the wire frame.
+func (c *Client) SubscribeWithOrders(ctx context.Context, id uint32, scope string, instruments []uint32, orders bool) error {
+	return c.SubscribeWithOptions(ctx, id, scope, instruments, &SubscribeOptions{Orders: orders})
+}
+
 // SubscribeWithOptions subscribes to a market-data or account scope with optional
 // subscription settings.
 func (c *Client) SubscribeWithOptions(ctx context.Context, id uint32, scope string, instruments []uint32, opts *SubscribeOptions) error {
@@ -444,8 +454,13 @@ func (c *Client) SubscribeWithOptions(ctx context.Context, id uint32, scope stri
 	if scope == "instruments" {
 		req.Instruments = instruments
 	}
-	if opts != nil && opts.Greeks {
-		req.Greeks = true
+	if opts != nil {
+		if opts.Greeks {
+			req.Greeks = true
+		}
+		if opts.Orders {
+			req.Orders = true
+		}
 	}
 	return c.SendFrame(ctx, req)
 }
