@@ -1299,3 +1299,92 @@ func TestHedgeModeRESTPositionModeAndPositionSide(t *testing.T) {
 		}
 	})
 }
+
+func TestMarksWithGreeks(t *testing.T) {
+	var rawQueries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/marks" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		rawQueries = append(rawQueries, r.URL.RawQuery)
+		if r.URL.Query().Get("includeGreeks") == "true" {
+			_, _ = w.Write([]byte(`{"marks":[{"instrument":2,"instSeq":"5","value":"100.50","openInterest":"10","status":"Active"},{"instrument":42,"instSeq":"10","value":"15.96","openInterest":"7","status":"Active","greeks":{"forward":"100","iv":"0.80000000001","delta":"0.579259709439","gamma":"0.009776067349","vega":"0.195521346988","theta":"-0.085707987721"}},{"instrument":43,"instSeq":"11","value":"0","openInterest":"0","status":"Active","greeks":{"forward":"100","delta":"0","gamma":"0","vega":"0","theta":"0"}}],"feedSeq":"42","releaseT":"1000000"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"marks":[{"instrument":2,"instSeq":"5","value":"100.50","openInterest":"10","status":"Active"}],"feedSeq":"42","releaseT":"1000000"}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(WithBaseURL(srv.URL), WithToken("tok"), WithHTTPClient(srv.Client()))
+	ctx := context.Background()
+
+	// Default Marks() must not send includeGreeks.
+	m1, err := c.Marks(ctx)
+	if err != nil {
+		t.Fatalf("Marks: %v", err)
+	}
+	if len(m1.Marks) != 1 || m1.Marks[0].Greeks != nil {
+		t.Fatalf("unexpected Marks response: %+v", m1)
+	}
+
+	// MarksWithOptions with IncludeGreeks=false must also omit includeGreeks.
+	if _, err := c.MarksWithOptions(ctx, &MarksOptions{IncludeGreeks: false}); err != nil {
+		t.Fatalf("MarksWithOptions(false): %v", err)
+	}
+
+	// MarksWithGreeks sends ?includeGreeks=true and decodes option Greeks.
+	m2, err := c.MarksWithGreeks(ctx)
+	if err != nil {
+		t.Fatalf("MarksWithGreeks: %v", err)
+	}
+	if len(m2.Marks) != 3 {
+		t.Fatalf("expected 3 marks, got %d", len(m2.Marks))
+	}
+	if m2.Marks[0].Greeks != nil {
+		t.Fatalf("expected nil Greeks for non-option mark, got %+v", m2.Marks[0].Greeks)
+	}
+	g := m2.Marks[1].Greeks
+	if g == nil || g.Forward != "100" || g.IV == nil || *g.IV != "0.80000000001" ||
+		g.Delta != "0.579259709439" || g.Gamma != "0.009776067349" ||
+		g.Vega != "0.195521346988" || g.Theta != "-0.085707987721" {
+		t.Fatalf("unexpected option MarkGreeks: %+v", g)
+	}
+	gi := m2.Marks[2].Greeks
+	if gi == nil || gi.IV != nil || gi.Forward != "100" || gi.Delta != "0" {
+		t.Fatalf("unexpected intrinsic MarkGreeks: %+v", gi)
+	}
+
+	wantQueries := []string{"", "", "includeGreeks=true"}
+	if len(rawQueries) != len(wantQueries) {
+		t.Fatalf("got queries %v, want %v", rawQueries, wantQueries)
+	}
+	for i := range wantQueries {
+		if rawQueries[i] != wantQueries[i] {
+			t.Fatalf("query[%d] = %q, want %q", i, rawQueries[i], wantQueries[i])
+		}
+	}
+}
+
+func TestStatusArbitrage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/status" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"runId":"run-2","phase":"live","sealed":false,"k":"1","arbitrage":{"started":"42","executed":"37"}}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+	st, err := c.Status(context.Background())
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if st.Arbitrage == nil {
+		t.Fatal("expected non-nil StatusAnswer.Arbitrage")
+	}
+	if st.Arbitrage.Started != 42 || st.Arbitrage.Executed != 37 {
+		t.Fatalf("unexpected ArbitragePackages: %+v", st.Arbitrage)
+	}
+}

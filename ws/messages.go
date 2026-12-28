@@ -33,6 +33,7 @@ type SubscribeReq struct {
 	ID          uint32   `json:"id"`
 	Scope       string   `json:"scope"`
 	Instruments []uint32 `json:"instruments,omitempty"`
+	Greeks      bool     `json:"greeks,omitempty"`
 }
 
 // UnsubscribeReq unsubscribes from a market-data scope.
@@ -266,6 +267,7 @@ type MarkMsg struct {
 	Value            string                 `json:"value"`
 	OpenInterest     *types.U64             `json:"openInterest,omitempty"`
 	PredictedFunding *rest.PredictedFunding `json:"predictedFunding,omitempty"`
+	Greeks           *rest.MarkGreeks       `json:"greeks,omitempty"`
 }
 
 func (m *MarkMsg) MessageType() string { return "mark" }
@@ -708,17 +710,18 @@ type SnapshotPosition struct {
 
 // CollateralView holds the account's collateral and margin state.
 type CollateralView struct {
-	Seq        types.U64             `json:"seq"`
-	T          types.U64             `json:"t"`
-	Cash       types.Int128          `json:"cash"`
-	XYZ        types.Int128          `json:"xyz"`
-	Equity     types.Int128          `json:"equity"`
-	Collateral types.Int128          `json:"collateral"`
-	IM         types.Int128          `json:"im"`
-	MM         types.Int128          `json:"mm"`
-	Margins    []rest.PositionMargin `json:"margins,omitempty"`
-	Positions  []rest.PositionView   `json:"positions,omitempty"`
-	Closed     *rest.ClosedTotals    `json:"closed,omitempty"`
+	Seq        types.U64               `json:"seq"`
+	T          types.U64               `json:"t"`
+	Cash       types.Int128            `json:"cash"`
+	XYZ        types.Int128            `json:"xyz"`
+	Equity     types.Int128            `json:"equity"`
+	Collateral types.Int128            `json:"collateral"`
+	IM         types.Int128            `json:"im"`
+	MM         types.Int128            `json:"mm"`
+	Margins    []rest.PositionMargin   `json:"margins,omitempty"`
+	Positions  []rest.PositionView     `json:"positions,omitempty"`
+	Closed     *rest.ClosedTotals      `json:"closed,omitempty"`
+	Greeks     []rest.UnderlyingGreeks `json:"greeks,omitempty"`
 }
 
 // AccountSnapshotMsg delivers the full account snapshot on account subscription.

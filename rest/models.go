@@ -78,6 +78,12 @@ type Economics struct {
 	Margin Margin `json:"margin"`
 }
 
+// ArbitragePackages holds counts of arbitrageur packages started and executed in the current run.
+type ArbitragePackages struct {
+	Started  types.U64 `json:"started"`
+	Executed types.U64 `json:"executed"`
+}
+
 // StatusAnswer is returned by GET /api/v1/status.
 type StatusAnswer struct {
 	RunID              string             `json:"runId"`
@@ -94,6 +100,7 @@ type StatusAnswer struct {
 	VerifyUnverifiable *uint64            `json:"verifyUnverifiable,omitempty"`
 	WaitingFor         string             `json:"waitingFor,omitempty"`
 	WaitingOn          string             `json:"waitingOn,omitempty"`
+	Arbitrage          *ArbitragePackages `json:"arbitrage,omitempty"`
 	History            *HistoryStatus     `json:"history,omitempty"`
 }
 
@@ -252,13 +259,32 @@ type ReferenceAnswer struct {
 	ReleaseT    types.U64         `json:"releaseT"`
 }
 
+// MarkGreeks holds an option's per-unit Black-76 Greeks at its mark price.
+// IV is nil when the mark is at the intrinsic limit.
+type MarkGreeks struct {
+	Forward string  `json:"forward"`
+	IV      *string `json:"iv,omitempty"`
+	Delta   string  `json:"delta"`
+	Gamma   string  `json:"gamma"`
+	Vega    string  `json:"vega"`
+	Theta   string  `json:"theta"`
+}
+
+// MarksOptions carries optional query parameters for GET /api/v1/marks.
+type MarksOptions struct {
+	// IncludeGreeks requests Black-76 option Greeks on each option mark row.
+	// When false, includeGreeks is omitted from the query string.
+	IncludeGreeks bool
+}
+
 // Mark represents an instrument's last mark price in GET /api/v1/marks.
 type Mark struct {
-	Instrument   uint32     `json:"instrument"`
-	InstSeq      types.U64  `json:"instSeq"`
-	Value        string     `json:"value"`
-	OpenInterest *types.U64 `json:"openInterest"`
-	Status       string     `json:"status"`
+	Instrument   uint32      `json:"instrument"`
+	InstSeq      types.U64   `json:"instSeq"`
+	Value        string      `json:"value"`
+	OpenInterest *types.U64  `json:"openInterest"`
+	Status       string      `json:"status"`
+	Greeks       *MarkGreeks `json:"greeks,omitempty"`
 }
 
 // MarksAnswer is returned by GET /api/v1/marks.
