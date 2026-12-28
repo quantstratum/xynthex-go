@@ -257,8 +257,24 @@ func (c *Client) Reference(ctx context.Context) (*ReferenceAnswer, error) {
 
 // Marks fetches all instrument mark prices (GET /api/v1/marks).
 func (c *Client) Marks(ctx context.Context) (*MarksAnswer, error) {
+	return c.MarksWithOptions(ctx, nil)
+}
+
+// MarksWithGreeks fetches all instrument mark prices with option Greeks included
+// (GET /api/v1/marks?includeGreeks=true).
+func (c *Client) MarksWithGreeks(ctx context.Context) (*MarksAnswer, error) {
+	return c.MarksWithOptions(ctx, &MarksOptions{IncludeGreeks: true})
+}
+
+// MarksWithOptions fetches all instrument mark prices with optional query parameters
+// (GET /api/v1/marks).
+func (c *Client) MarksWithOptions(ctx context.Context, opts *MarksOptions) (*MarksAnswer, error) {
+	q := url.Values{}
+	if opts != nil && opts.IncludeGreeks {
+		q.Set("includeGreeks", "true")
+	}
 	var out MarksAnswer
-	if err := c.getJSON(ctx, "/api/v1/marks", nil, true, &out); err != nil {
+	if err := c.getJSON(ctx, "/api/v1/marks", q, true, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

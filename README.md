@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Go Reference](https://pkg.go.dev/badge/github.com/quantstratum/xynthex-go.svg)](https://pkg.go.dev/github.com/quantstratum/xynthex-go)
 [![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-go)](https://github.com/quantstratum/xynthex-go/releases)
-[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.76-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.76)
+[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.80-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.80)
 [![Go](https://img.shields.io/badge/go-1.27%2B-00ADD8.svg)](./go.mod)
 [![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-go.svg)](https://github.com/quantstratum/xynthex-go/stargazers)
 [![Issues](https://img.shields.io/github/issues/quantstratum/xynthex-go.svg)](https://github.com/quantstratum/xynthex-go/issues)
@@ -22,6 +22,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 | `xynthex-go` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
 |---|---|---|---|---|
+| `v0.10.x` | `1.2.80` | `1.2.80` (25 trading + 11 auth paths) | `22617` v5 / FIXP `2748` v0 | `FIX.4.4` + `77`/`q`/`r`/`20021` |
 | `v0.9.x` | `1.2.76` | `1.2.76` (25 trading + 11 auth paths) | `22617` v5 / FIXP `2748` v0 | `FIX.4.4` + `77`/`q`/`r`/`20021` |
 | `v0.8.x` | `1.2.62` | `1.2.62` (24 trading + 11 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `v0.7.x` | `1.2.61` | `1.2.61` (24 trading + 11 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
@@ -34,11 +35,11 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 ## Key Features
 
-- **Complete Coverage of Account Management and All Five TLS Gateways (Xynthex v1.2.76)**:
+- **Complete Coverage of Account Management and All Five TLS Gateways (Xynthex v1.2.80)**:
   - **Composite Trading Actions (`trading`)**: Pure exact-integer planners (`PlanClosePosition`, `PlanCloseInstrument`, `PlanCloseAll`, `BuildTpSlTickets`) plus `RestTrader` and `WsTrader` orchestrators with full hedge-mode `PositionSide` propagation and `(instrument, positionSide)` leg keying (`PositionKey`).
   - **Auth & API Keys (`auth`)**: Concurrency-safe HTTPS client for `/auth/*` covering guest onboarding (`CreateGuest`), session logout (`Logout`), account profile and preferences (`Me`, `UpdateAccount`), test-fund deposits (`Deposit` with exact `int64` quanta bounds validation), API key lifecycle (`ListAPIKeys`, `CreateAPIKey`, `RevokeAPIKey` with `allowSelf`), short-lived gateway tokens (`GatewayToken`), and one-call `BootstrapGuest` provisioning. Secrets (`Token`, `xynthex_session` cookie, Bearer API key) are redacted in `String()` and `GoString()`.
-  - **REST (`rest`)**: Typed client for public endpoint discovery (`/auth/config`), venue status (including typed `HistoryStatus` with `AccountDropped`), OpenAPI 3.1.0 schema, run history (`Runs` via `GET /api/v1/runs`), instruments (with `RunID`), L2 books, trades, OHLCV candles, index series, marks, funding, account summary (`Account` via `GET /api/v1/account`, including `PositionMode`, `ClosedTotals` via `collateral.closed`, `PreviousRun`, and `SettledRow.AtRunStart`), hedge-mode switching (`GetPositionMode`, `SetPositionMode` via `GET`/`PUT /api/v1/account/position-mode`), open positions and option Greeks (`Positions` via `GET /api/v1/positions`, `Position` via `GET /api/v1/positions/{positionId}`), account equity, REST order entry (`GET`/`POST`/`PUT`/`DELETE /api/v1/orders`, `/api/v1/client-orders`, supporting `Instrument` or `Symbol` and `PositionSide`), mass cancel, trigger placement/cancellation, fills (including `FillsQuery.ADL` and `FillsQuery.RunID` filtering), and session management.
-  - **WebSocket (`ws`)**: Full-duplex JSON streaming for L2 snapshots/deltas, trades, reference feeds, definitions, account state (including `accountSnapshot.positionMode`, `setPositionMode`, `positionModeChanged`, `positionModeRejected`, per-leg positions, and `ClosedTotals`), order entry (including `postOnly`, `reduceOnly`, `positionSide`, and session takeover via `OpenSessionWithTakeover` / `types.WSCloseReasonTakenOver`), mass cancel (`massCancel`, `massCancelReport`, `massCancelRejected`), conditional triggers, and execution report replay.
+  - **REST (`rest`)**: Typed client for public endpoint discovery (`/auth/config`), venue status (including typed `ArbitragePackages` and `HistoryStatus` with `AccountDropped`), OpenAPI 3.1.0 schema, run history (`Runs` via `GET /api/v1/runs`), instruments (with `RunID`), L2 books, trades, OHLCV candles, index series, marks (including optional Black-76 option Greeks via `MarksWithGreeks` / `MarksWithOptions`), funding, account summary (`Account` via `GET /api/v1/account`, including `PositionMode`, `ClosedTotals` via `collateral.closed`, `PreviousRun`, and `SettledRow.AtRunStart`), hedge-mode switching (`GetPositionMode`, `SetPositionMode` via `GET`/`PUT /api/v1/account/position-mode`), open positions and option Greeks (`Positions` via `GET /api/v1/positions`, `Position` via `GET /api/v1/positions/{positionId}`), account equity, REST order entry (`GET`/`POST`/`PUT`/`DELETE /api/v1/orders`, `/api/v1/client-orders`, supporting `Instrument` or `Symbol` and `PositionSide`), mass cancel, trigger placement/cancellation, fills (including `FillsQuery.ADL` and `FillsQuery.RunID` filtering), and session management.
+  - **WebSocket (`ws`)**: Full-duplex JSON streaming for L2 snapshots/deltas, trades, marks (with optional per-unit option `MarkGreeks`), reference feeds, definitions, account state (including `accountSnapshot.positionMode`, `setPositionMode`, `positionModeChanged`, `positionModeRejected`, per-leg positions, `ClosedTotals`, and optional position and underlying Greeks via `SubscribeWithGreeks` / `SubscribeWithOptions`), order entry (including `postOnly`, `reduceOnly`, `positionSide`, and session takeover via `OpenSessionWithTakeover` / `types.WSCloseReasonTakenOver`), mass cancel (`massCancel`, `massCancelReport`, `massCancelRejected`), conditional triggers, and execution report replay.
   - **FIX 4.4 (`fix`)**: Wire-exact `SOH` (`0x01`) codec with BodyLength (`9`) and CheckSum (`10`) validation, dynamic `SenderCompID` (`ACC<account_id>`), session lifecycle (`A`, `5`, `0`, `1`), orders (`D`, `F`, `G`) with `ExecInst (18)` (`6`, `E`, `6 E`), `PositionEffect (77)` (`O`/`C`), and `OcoGroup (20021)`, mass cancel (`q`, `r`), security list (`x`), and account report replay (`U1`).
   - **SBE Market Data (`sbe.MdClient`)**: Low-latency binary market data over 4-byte little-endian length framing and SBE 1.0 (schema `22617` v5, templates `1..24`).
   - **SBE Order Entry / FIXP (`sbe.OeClient`)**: Binary order entry, mass cancel, and trigger management over 6-byte big-endian SOFH (`0xEB50`), FIXP session layer (schema `2748` v0), and SBE 1.0 application templates (`100..130`, schema `22617` v5, with v4 backward-compatible decoding).
@@ -125,7 +126,7 @@ Handshake responses across every gateway (`rest.RunAnswer`, `ws.WelcomeMsg`, `fi
 Requires **Go 1.27** or newer (matching [`go.mod`](./go.mod)):
 
 ```sh
-go get github.com/quantstratum/xynthex-go@v0.9.1
+go get github.com/quantstratum/xynthex-go@v0.10.0
 ```
 
 ## Google Sign-In vs. Guest Bootstrap
@@ -201,6 +202,17 @@ fmt.Printf("hedge order outcome=%s status=%s\n", ans.Outcome, ans.Status)
 ```
 
 When closing a single instrument in hedge mode with `trading.RestTrader.ClosePosition` or `trading.WsTrader.CloseInstrumentPosition` (backed by `trading.PlanCloseInstrument`): if both `long` and `short` legs are open and `CloseOptions.PositionSide` is empty, the call returns an error wrapping `trading.ErrAmbiguousPositionSide` naming the instrument and asking for `position_side`, and sends no order. When only one leg is open (or in one-way mode), omitting `PositionSide` closes that leg. `CloseAllPositions` continues to close all open legs on purpose.
+
+## Option Greeks
+
+Option Greeks are undiscounted Black-76 sensitivities priced at the option's mark and forward, returned as exact decimal strings (`IV` is `nil` at the intrinsic limit). Greeks are opt-in and off by default; there are three ways to request them:
+
+1. **REST open positions (`GET /api/v1/positions?includeGreeks=true` and `GET /api/v1/positions/{positionId}?includeGreeks=true`)**: pass `IncludeGreeks` to `rest.Client.Positions` or `rest.Client.Position` to receive per-position `PositionGreeks` (`Unit` and scaled `Position`) and aggregated `PositionsAnswer.Greeks` (`[]rest.UnderlyingGreeks`).
+2. **REST instrument marks (`GET /api/v1/marks?includeGreeks=true`)**: call `rest.Client.MarksWithGreeks(ctx)` (or `MarksWithOptions(ctx, &rest.MarksOptions{IncludeGreeks: true})`) to receive per-unit `MarkGreeks` on each option `Mark` row (`Greeks` is `nil` for non-options).
+3. **WebSocket subscriptions (`greeks: true`)**: call `ws.Client.SubscribeWithGreeks(ctx, id, scope, instruments, true)` (or `SubscribeWithOptions` with `Greeks: true`):
+   - On `"instruments"` or `"all"` scopes, each option `MarkMsg` carries `Greeks *rest.MarkGreeks`.
+   - On the `"account"` scope, `AccountSnapshotMsg.Collateral` and `CollateralMsg` carry `Positions[i].Greeks` (`*rest.PositionGreeks`) and `Greeks` (`[]rest.UnderlyingGreeks`).
+   - When `Greeks` is `false` (or when calling `Subscribe`), `"greeks"` is omitted from the wire frame for compatibility with older servers.
 
 ## Quick Start
 

@@ -1600,3 +1600,183 @@ func TestHedgeModeWSMessagesAndSetPositionMode(t *testing.T) {
 		t.Fatalf("expected *PositionModeChangedMsg, got %T", reply)
 	}
 }
+
+func TestDecodeMarkGreeksGoldenVectors(t *testing.T) {
+	t.Run("mark_with_greeks", func(t *testing.T) {
+		raw := `{"feedSeq":"10","releaseT":"10000","type":"mark","instrument":42,"instSeq":"10","eventT":"8","value":"15.96","openInterest":"7","greeks":{"forward":"100","iv":"0.80000000001","delta":"0.579259709439","gamma":"0.009776067349","vega":"0.195521346988","theta":"-0.085707987721"}}`
+		msg, err := DecodeServerMessage([]byte(raw))
+		if err != nil {
+			t.Fatalf("DecodeServerMessage: %v", err)
+		}
+		m, ok := msg.(*MarkMsg)
+		if !ok {
+			t.Fatalf("expected *MarkMsg, got %T", msg)
+		}
+		if m.Instrument != 42 || m.Value != "15.96" || m.OpenInterest == nil || *m.OpenInterest != 7 {
+			t.Fatalf("unexpected MarkMsg header: %+v", m)
+		}
+		if m.Greeks == nil {
+			t.Fatal("expected non-nil MarkMsg.Greeks")
+		}
+		if m.Greeks.Forward != "100" ||
+			m.Greeks.IV == nil || *m.Greeks.IV != "0.80000000001" ||
+			m.Greeks.Delta != "0.579259709439" ||
+			m.Greeks.Gamma != "0.009776067349" ||
+			m.Greeks.Vega != "0.195521346988" ||
+			m.Greeks.Theta != "-0.085707987721" {
+			t.Fatalf("unexpected MarkMsg.Greeks: %+v", m.Greeks)
+		}
+	})
+
+	t.Run("mark_with_intrinsic_greeks", func(t *testing.T) {
+		raw := `{"feedSeq":"10","releaseT":"10000","type":"mark","instrument":42,"instSeq":"10","eventT":"8","value":"0","openInterest":"7","greeks":{"forward":"100","delta":"0","gamma":"0","vega":"0","theta":"0"}}`
+		msg, err := DecodeServerMessage([]byte(raw))
+		if err != nil {
+			t.Fatalf("DecodeServerMessage: %v", err)
+		}
+		m, ok := msg.(*MarkMsg)
+		if !ok {
+			t.Fatalf("expected *MarkMsg, got %T", msg)
+		}
+		if m.Greeks == nil {
+			t.Fatal("expected non-nil MarkMsg.Greeks")
+		}
+		if m.Greeks.IV != nil {
+			t.Fatalf("expected nil IV for intrinsic greeks, got %q", *m.Greeks.IV)
+		}
+		if m.Greeks.Forward != "100" || m.Greeks.Delta != "0" || m.Greeks.Gamma != "0" || m.Greeks.Vega != "0" || m.Greeks.Theta != "0" {
+			t.Fatalf("unexpected intrinsic MarkMsg.Greeks: %+v", m.Greeks)
+		}
+	})
+
+	t.Run("mark_without_greeks", func(t *testing.T) {
+		raw := `{"feedSeq":"10","releaseT":"10000","type":"mark","instrument":42,"instSeq":"10","eventT":"8","value":"1500.123400"}`
+		msg, err := DecodeServerMessage([]byte(raw))
+		if err != nil {
+			t.Fatalf("DecodeServerMessage: %v", err)
+		}
+		m, ok := msg.(*MarkMsg)
+		if !ok {
+			t.Fatalf("expected *MarkMsg, got %T", msg)
+		}
+		if m.Greeks != nil {
+			t.Fatalf("expected nil MarkMsg.Greeks, got %+v", m.Greeks)
+		}
+	})
+}
+
+func TestDecodeCollateralWithGreeksGoldenVector(t *testing.T) {
+	raw := `{"type":"collateral","seq":"130","t":"1806048000000000000","cash":"1000000","xyz":"0","equity":"1000500","collateral":"1000500","im":"0","mm":"0","positions":[{"positionId":"9","instrument":9,"lots":"30","basis":"45000000","entryPrice":"15","mark":"15.96","upnl":"2880000","realised":"0","fees":"3000","funding":"0","greeks":{"forward":"100","iv":"0.8","unit":{"delta":"0.579259709439","gamma":"0.009776067349","vega":"0.195521346988","theta":"-0.085707987721"},"position":{"delta":"1.737779128317","gamma":"0.029328202047","vega":"0.586564040964","theta":"-0.257123963163"}}}],"closed":{"realised":"0","fees":"0","funding":"0"},"greeks":[{"underlying":"XYZ","delta":"1.737779128317","gamma":"0.029328202047","vega":"0.586564040964","theta":"-0.257123963163"}]}`
+
+	msg, err := DecodeServerMessage([]byte(raw))
+	if err != nil {
+		t.Fatalf("DecodeServerMessage: %v", err)
+	}
+	cm, ok := msg.(*CollateralMsg)
+	if !ok {
+		t.Fatalf("expected *CollateralMsg, got %T", msg)
+	}
+	if cm.Seq != 130 || len(cm.Positions) != 1 {
+		t.Fatalf("unexpected CollateralMsg: %+v", cm)
+	}
+	pg := cm.Positions[0].Greeks
+	if pg == nil {
+		t.Fatal("expected non-nil Positions[0].Greeks")
+	}
+	if pg.Forward != "100" || pg.IV == nil || *pg.IV != "0.8" {
+		t.Fatalf("unexpected PositionGreeks header: %+v", pg)
+	}
+	if pg.Unit.Delta != "0.579259709439" || pg.Unit.Gamma != "0.009776067349" || pg.Unit.Vega != "0.195521346988" || pg.Unit.Theta != "-0.085707987721" {
+		t.Fatalf("unexpected PositionGreeks.Unit: %+v", pg.Unit)
+	}
+	if pg.Position.Delta != "1.737779128317" || pg.Position.Gamma != "0.029328202047" || pg.Position.Vega != "0.586564040964" || pg.Position.Theta != "-0.257123963163" {
+		t.Fatalf("unexpected PositionGreeks.Position: %+v", pg.Position)
+	}
+	if len(cm.Greeks) != 1 {
+		t.Fatalf("expected 1 UnderlyingGreeks entry, got %d", len(cm.Greeks))
+	}
+	ug := cm.Greeks[0]
+	if ug.Underlying != "XYZ" || ug.Delta != "1.737779128317" || ug.Gamma != "0.029328202047" || ug.Vega != "0.586564040964" || ug.Theta != "-0.257123963163" {
+		t.Fatalf("unexpected UnderlyingGreeks: %+v", ug)
+	}
+
+	// Verify AccountSnapshotMsg.Collateral decodes the same nested Greeks fields.
+	snapRaw := `{"type":"accountSnapshot","id":2,"seq":"130","t":"1806048000000000000","orders":[],"positions":[],"collateral":{"seq":"130","t":"1806048000000000000","cash":"1000000","xyz":"0","equity":"1000500","collateral":"1000500","im":"0","mm":"0","positions":[{"positionId":"9","instrument":9,"lots":"30","basis":"45000000","realised":"0","fees":"3000","funding":"0","greeks":{"forward":"100","iv":"0.8","unit":{"delta":"0.579259709439","gamma":"0.009776067349","vega":"0.195521346988","theta":"-0.085707987721"},"position":{"delta":"1.737779128317","gamma":"0.029328202047","vega":"0.586564040964","theta":"-0.257123963163"}}}],"greeks":[{"underlying":"XYZ","delta":"1.737779128317","gamma":"0.029328202047","vega":"0.586564040964","theta":"-0.257123963163"}]}}`
+	snapMsg, err := DecodeServerMessage([]byte(snapRaw))
+	if err != nil {
+		t.Fatalf("DecodeServerMessage(accountSnapshot): %v", err)
+	}
+	snap, ok := snapMsg.(*AccountSnapshotMsg)
+	if !ok || snap.Collateral == nil || len(snap.Collateral.Positions) != 1 || snap.Collateral.Positions[0].Greeks == nil || len(snap.Collateral.Greeks) != 1 {
+		t.Fatalf("unexpected AccountSnapshotMsg.Collateral greeks: %+v", snapMsg)
+	}
+}
+
+func TestSubscribeGreeksWireFrames(t *testing.T) {
+	framesCh := make(chan string, 6)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+		ctx := r.Context()
+		if _, _, err := conn.Read(ctx); err != nil {
+			return
+		}
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"welcome","protocol":1,"feed":1,"heartbeatMs":5000,"account":7,"runId":"run-1","cashDecimals":6,"xyzQuantum":"0.001"}`))
+		for i := 0; i < 5; i++ {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			framesCh <- string(data)
+		}
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	client, _, err := Dial(ctx, DialOptions{URL: wsURL, Token: "tok", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	// 1. Default Subscribe must omit "greeks".
+	if err := client.Subscribe(ctx, 1, "account", nil); err != nil {
+		t.Fatalf("Subscribe(account): %v", err)
+	}
+	// 2. Golden vector subscribe_account_greeks.
+	if err := client.SubscribeWithGreeks(ctx, 2, "account", nil, true); err != nil {
+		t.Fatalf("SubscribeWithGreeks(account, true): %v", err)
+	}
+	// 3. Explicit greeks=false must omit "greeks".
+	if err := client.SubscribeWithGreeks(ctx, 3, "all", nil, false); err != nil {
+		t.Fatalf("SubscribeWithGreeks(all, false): %v", err)
+	}
+	// 4. Market-data instruments with greeks=true via SubscribeWithOptions.
+	if err := client.SubscribeWithOptions(ctx, 4, "instruments", []uint32{42}, &SubscribeOptions{Greeks: true}); err != nil {
+		t.Fatalf("SubscribeWithOptions(instruments, true): %v", err)
+	}
+	// 5. Market-data all with greeks=true.
+	if err := client.SubscribeWithOptions(ctx, 5, "all", nil, &SubscribeOptions{Greeks: true}); err != nil {
+		t.Fatalf("SubscribeWithOptions(all, true): %v", err)
+	}
+
+	want := []string{
+		`{"type":"subscribe","id":1,"scope":"account"}`,
+		`{"type":"subscribe","id":2,"scope":"account","greeks":true}`,
+		`{"type":"subscribe","id":3,"scope":"all"}`,
+		`{"type":"subscribe","id":4,"scope":"instruments","instruments":[42],"greeks":true}`,
+		`{"type":"subscribe","id":5,"scope":"all","greeks":true}`,
+	}
+	for i, w := range want {
+		got := <-framesCh
+		if got != w {
+			t.Fatalf("frame %d = %s, want %s", i, got, w)
+		}
+	}
+}

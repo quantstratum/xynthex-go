@@ -413,9 +413,29 @@ func (c *Client) Hello(ctx context.Context, token string) error {
 	})
 }
 
+// SubscribeOptions configures optional fields on a WebSocket subscribe frame.
+type SubscribeOptions struct {
+	// Greeks requests Black-76 option Greeks on mark frames (for "instruments"
+	// and "all" scopes) or on accountSnapshot and collateral frames (for the
+	// "account" scope). When false, "greeks" is omitted from the wire frame.
+	Greeks bool
+}
+
 // Subscribe subscribes to a market-data or account scope.
 // Scope must be one of "instruments", "all", "reference", "definitions", or "account".
 func (c *Client) Subscribe(ctx context.Context, id uint32, scope string, instruments []uint32) error {
+	return c.SubscribeWithOptions(ctx, id, scope, instruments, nil)
+}
+
+// SubscribeWithGreeks subscribes to a market-data or account scope with optional
+// Black-76 option Greeks. When greeks is false, "greeks" is omitted from the wire frame.
+func (c *Client) SubscribeWithGreeks(ctx context.Context, id uint32, scope string, instruments []uint32, greeks bool) error {
+	return c.SubscribeWithOptions(ctx, id, scope, instruments, &SubscribeOptions{Greeks: greeks})
+}
+
+// SubscribeWithOptions subscribes to a market-data or account scope with optional
+// subscription settings.
+func (c *Client) SubscribeWithOptions(ctx context.Context, id uint32, scope string, instruments []uint32, opts *SubscribeOptions) error {
 	req := SubscribeReq{
 		Type:  "subscribe",
 		ID:    id,
@@ -423,6 +443,9 @@ func (c *Client) Subscribe(ctx context.Context, id uint32, scope string, instrum
 	}
 	if scope == "instruments" {
 		req.Instruments = instruments
+	}
+	if opts != nil && opts.Greeks {
+		req.Greeks = true
 	}
 	return c.SendFrame(ctx, req)
 }
