@@ -1506,3 +1506,159 @@ func TestRESTBookWithOrders(t *testing.T) {
 		}
 	}
 }
+
+func TestAPIErrorRetryAfter(t *testing.T) {
+	intPtr := func(v int) *int { return &v }
+
+	cases := []struct {
+		name           string
+		statusCode     int
+		retryAfterHdr  string
+		setHeader      bool
+		useOrderRoute  bool
+		body           string
+		wantRetryAfter *int
+	}{
+		{
+			name:           "429ReadRouteWithRetryAfter",
+			statusCode:     http.StatusTooManyRequests,
+			retryAfterHdr:  "7",
+			setHeader:      true,
+			useOrderRoute:  false,
+			body:           `{"reason":"RateLimited"}`,
+			wantRetryAfter: intPtr(7),
+		},
+		{
+			name:           "429OrderRouteWithRetryAfter",
+			statusCode:     http.StatusTooManyRequests,
+			retryAfterHdr:  "7",
+			setHeader:      true,
+			useOrderRoute:  true,
+			body:           `{"reason":"RateLimited"}`,
+			wantRetryAfter: intPtr(7),
+		},
+		{
+			name:           "429ZeroSeconds",
+			statusCode:     http.StatusTooManyRequests,
+			retryAfterHdr:  "0",
+			setHeader:      true,
+			useOrderRoute:  false,
+			body:           `{"reason":"RateLimited"}`,
+			wantRetryAfter: intPtr(0),
+		},
+		{
+			name:           "429WithoutRetryAfter",
+			statusCode:     http.StatusTooManyRequests,
+			setHeader:      false,
+			useOrderRoute:  false,
+			body:           `{"reason":"RateLimited"}`,
+			wantRetryAfter: nil,
+		},
+		{
+			name:           "429WithHTTPDateRetryAfter",
+			statusCode:     http.StatusTooManyRequests,
+			retryAfterHdr:  "Wed, 21 Oct 2026 07:28:00 GMT",
+			setHeader:      true,
+			useOrderRoute:  false,
+			body:           `{"reason":"RateLimited"}`,
+			wantRetryAfter: nil,
+		},
+		{
+			name:           "429WithFloatRetryAfter",
+			statusCode:     http.StatusTooManyRequests,
+			retryAfterHdr:  "1.5",
+			setHeader:      true,
+			useOrderRoute:  false,
+			body:           `{"reason":"RateLimited"}`,
+			wantRetryAfter: nil,
+		},
+		{
+			name:           "429WithNegativeRetryAfter",
+			statusCode:     http.StatusTooManyRequests,
+			retryAfterHdr:  "-3",
+			setHeader:      true,
+			useOrderRoute:  false,
+			body:           `{"reason":"RateLimited"}`,
+			wantRetryAfter: nil,
+		},
+		{
+			name:           "429WithGarbageRetryAfter",
+			statusCode:     http.StatusTooManyRequests,
+			retryAfterHdr:  "not-a-number",
+			setHeader:      true,
+			useOrderRoute:  false,
+			body:           `{"reason":"RateLimited"}`,
+			wantRetryAfter: nil,
+		},
+		{
+			name:           "503WithRetryAfterIgnored",
+			statusCode:     http.StatusServiceUnavailable,
+			retryAfterHdr:  "7",
+			setHeader:      true,
+			useOrderRoute:  false,
+			body:           `{"reason":"IngressFull:hub"}`,
+			wantRetryAfter: nil,
+		},
+		{
+			name:           "400WithoutRetryAfter",
+			statusCode:     http.StatusBadRequest,
+			setHeader:      false,
+			useOrderRoute:  true,
+			body:           `{"reason":"InvalidPrice"}`,
+			wantRetryAfter: nil,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if tc.setHeader {
+					w.Header().Set("Retry-After", tc.retryAfterHdr)
+				}
+				w.WriteHeader(tc.statusCode)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			c := NewClient(WithBaseURL(srv.URL), WithToken("test-token"), WithHTTPClient(srv.Client()))
+			ctx := context.Background()
+
+			var err error
+			if tc.useOrderRoute {
+				px := types.Uint128FromUint64(10000)
+				_, err = c.PlaceOrder(ctx, NewOrderBody{
+					ClOrdID: 1,
+					Symbol:  "XYZ-PERP",
+					Side:    types.SideBuy.WSString(),
+					Qty:     1,
+					OrdType: types.OrdTypeLimit.WSString(),
+					Price:   &px,
+					Tif:     types.TifGTC.WSString(),
+				})
+			} else {
+				_, err = c.Run(ctx)
+			}
+
+			var apiErr *types.APIError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("expected *types.APIError, got %T: %v", err, err)
+			}
+			if apiErr.StatusCode != tc.statusCode {
+				t.Fatalf("StatusCode = %d, want %d", apiErr.StatusCode, tc.statusCode)
+			}
+			if tc.wantRetryAfter == nil {
+				if apiErr.RetryAfter != nil {
+					t.Fatalf("RetryAfter = %d, want nil", *apiErr.RetryAfter)
+				}
+			} else {
+				if apiErr.RetryAfter == nil || *apiErr.RetryAfter != *tc.wantRetryAfter {
+					t.Fatalf("RetryAfter = %v, want %d", apiErr.RetryAfter, *tc.wantRetryAfter)
+				}
+				if !strings.Contains(apiErr.Error(), "retry after") {
+					t.Fatalf("Error() = %q, expected retry after hint", apiErr.Error())
+				}
+			}
+		})
+	}
+}
