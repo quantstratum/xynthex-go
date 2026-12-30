@@ -6,9 +6,16 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"strconv"
 	"testing"
@@ -1248,6 +1255,190 @@ func TestFIXIcebergMaxFloor111(t *testing.T) {
 		er, ok := msg.(*ExecutionReportMessage)
 		if !ok || er.MaxFloor != "2" {
 			t.Fatalf("expected MaxFloor=2, got %#v", msg)
+		}
+	})
+}
+
+func newSelfSignedTLSConfig(t *testing.T) *tls.Config {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ecdsa key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	return &tls.Config{
+		Certificates: []tls.Certificate{{
+			Certificate: [][]byte{der},
+			PrivateKey:  key,
+		}},
+		MinVersion: tls.VersionTLS12,
+	}
+}
+
+func TestFIXDialTimeoutBoundsTLSAndLogon(t *testing.T) {
+	const timeout = 150 * time.Millisecond
+
+	t.Run("silent_tcp_listener_bounds_dial", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen tcp: %v", err)
+		}
+		done := make(chan struct{})
+		t.Cleanup(func() {
+			close(done)
+			_ = ln.Close()
+		})
+		go func() {
+			conn, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			<-done
+		}()
+
+		start := time.Now()
+		_, err = Dial(context.Background(), DialOptions{
+			Endpoint:  ln.Addr().String(),
+			AccountID: 7,
+			TLSConfig: &tls.Config{InsecureSkipVerify: true},
+			Timeout:   timeout,
+		})
+		elapsed := time.Since(start)
+		if err == nil {
+			t.Fatalf("expected timeout error from Dial, got nil")
+		}
+		if !isTimeoutError(err) && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected timeout error from Dial, got %v", err)
+		}
+		if elapsed > time.Second {
+			t.Fatalf("Dial took %v, expected <= 1s (timeout=%v)", elapsed, timeout)
+		}
+	})
+
+	t.Run("silent_tls_listener_bounds_logon", func(t *testing.T) {
+		rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen tcp: %v", err)
+		}
+		tlsLn := tls.NewListener(rawLn, newSelfSignedTLSConfig(t))
+		done := make(chan struct{})
+		t.Cleanup(func() {
+			close(done)
+			_ = tlsLn.Close()
+		})
+		go func() {
+			conn, aerr := tlsLn.Accept()
+			if aerr != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			if tc, ok := conn.(*tls.Conn); ok {
+				if herr := tc.Handshake(); herr != nil {
+					return
+				}
+			}
+			// Stay silent after TLS handshake; never reply to FIX Logon.
+			<-done
+		}()
+
+		client, err := Dial(context.Background(), DialOptions{
+			Endpoint:  rawLn.Addr().String(),
+			AccountID: 7,
+			TLSConfig: &tls.Config{InsecureSkipVerify: true},
+			Timeout:   timeout,
+		})
+		if err != nil {
+			t.Fatalf("Dial failed: %v", err)
+		}
+		defer func() { _ = client.Close() }()
+
+		start := time.Now()
+		_, err = client.Logon(context.Background(), LogonRequest{
+			AccountID:  7,
+			Token:      "tok",
+			HeartBtInt: 30,
+		})
+		elapsed := time.Since(start)
+		if err == nil {
+			t.Fatalf("expected timeout error from Logon, got nil")
+		}
+		if !isTimeoutError(err) && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected timeout error from Logon, got %v", err)
+		}
+		if elapsed > time.Second {
+			t.Fatalf("Logon took %v, expected <= 1s (timeout=%v)", elapsed, timeout)
+		}
+		if !client.closed.Load() {
+			t.Fatalf("expected client to be closed after Logon timeout")
+		}
+	})
+
+	t.Run("shorter_ctx_deadline_takes_precedence", func(t *testing.T) {
+		rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen tcp: %v", err)
+		}
+		tlsLn := tls.NewListener(rawLn, newSelfSignedTLSConfig(t))
+		done := make(chan struct{})
+		t.Cleanup(func() {
+			close(done)
+			_ = tlsLn.Close()
+		})
+		go func() {
+			conn, aerr := tlsLn.Accept()
+			if aerr != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			if tc, ok := conn.(*tls.Conn); ok {
+				if herr := tc.Handshake(); herr != nil {
+					return
+				}
+			}
+			<-done
+		}()
+
+		client, err := Dial(context.Background(), DialOptions{
+			Endpoint:  rawLn.Addr().String(),
+			AccountID: 7,
+			TLSConfig: &tls.Config{InsecureSkipVerify: true},
+			Timeout:   5 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("Dial failed: %v", err)
+		}
+		defer func() { _ = client.Close() }()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err = client.Logon(ctx, LogonRequest{
+			AccountID:  7,
+			Token:      "tok",
+			HeartBtInt: 30,
+		})
+		elapsed := time.Since(start)
+		if err == nil {
+			t.Fatalf("expected timeout error from Logon, got nil")
+		}
+		if !isTimeoutError(err) && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected timeout error from Logon, got %v", err)
+		}
+		if elapsed > time.Second {
+			t.Fatalf("Logon took %v, expected <= 1s (ctx timeout=80ms)", elapsed)
 		}
 	})
 }

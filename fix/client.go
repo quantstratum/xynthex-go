@@ -32,7 +32,11 @@ type DialOptions struct {
 	SenderCompID string // defaults to "ACC<AccountID>"
 	TargetCompID string // defaults to "XYNTHEX"
 	TLSConfig    *tls.Config
-	Timeout      time.Duration
+	// Timeout bounds TCP dial, TLS handshake (in Dial), and the subsequent
+	// FIX Logon round-trip (in Client.Logon) when positive. If ctx already
+	// carries a shorter deadline, the shorter deadline takes precedence.
+	// Post-logon reads use the negotiated heartbeat liveness timeout instead.
+	Timeout time.Duration
 }
 
 // Client is a FIX 4.4 session client over TLS TCP.
@@ -42,6 +46,7 @@ type Client struct {
 	senderCompID string
 	targetCompID string
 	accountID    uint32
+	logonTimeout time.Duration
 
 	writeMu sync.Mutex
 	readMu  sync.Mutex
@@ -58,6 +63,11 @@ type Client struct {
 
 // Dial opens a TLS TCP connection to the Xynthex FIX 4.4 gateway.
 func Dial(ctx context.Context, opts DialOptions) (*Client, error) {
+	if opts.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
+		defer cancel()
+	}
 	endpoint := opts.Endpoint
 	if endpoint == "" {
 		endpoint = types.DefaultFIXEndpoint
@@ -99,6 +109,7 @@ func NewClientFromConn(conn net.Conn, opts DialOptions) *Client {
 		senderCompID: sender,
 		targetCompID: target,
 		accountID:    opts.AccountID,
+		logonTimeout: opts.Timeout,
 		nextSeq:      1,
 		lastRx:       time.Now(),
 	}
@@ -309,6 +320,11 @@ func (c *Client) ReadMessage(ctx context.Context) (Message, error) {
 
 // Logon sends Logon (35=A) and waits for the server Logon reply.
 func (c *Client) Logon(ctx context.Context, req LogonRequest) (*LogonMessage, error) {
+	if c.logonTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.logonTimeout)
+		defer cancel()
+	}
 	hb := req.HeartBtInt
 	if hb == 0 {
 		hb = 30
@@ -332,11 +348,20 @@ func (c *Client) Logon(ctx context.Context, req LogonRequest) (*LogonMessage, er
 		fields = append(fields, Field{Tag: TagCancelOnDisconnect, Value: v})
 	}
 	if _, err := c.Send(ctx, MsgLogon, fields); err != nil {
+		if isTimeoutError(err) || errors.Is(err, context.DeadlineExceeded) {
+			c.markClosed(err)
+			_ = c.conn.Close()
+		}
 		return nil, err
 	}
 	msg, err := c.ReadMessage(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("await fix logon: %w", err)
+		logonErr := fmt.Errorf("await fix logon: %w", err)
+		if isTimeoutError(err) || errors.Is(err, context.DeadlineExceeded) {
+			c.markClosed(logonErr)
+			_ = c.conn.Close()
+		}
+		return nil, logonErr
 	}
 	switch m := msg.(type) {
 	case *LogonMessage:

@@ -5,9 +5,16 @@ package sbe
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/binary"
 	"errors"
 	"io"
+	"math/big"
 	"net"
 	"reflect"
 	"strings"
@@ -2380,4 +2387,247 @@ func TestSBEOEV4BackwardsCompatAndV5OrderRejectedText(t *testing.T) {
 	if _, err := DecodeOE(bad); err == nil {
 		t.Fatalf("expected error for invalid positionSide byte 99")
 	}
+}
+
+func newSelfSignedTLSConfig(t *testing.T) *tls.Config {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ecdsa key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	return &tls.Config{
+		Certificates: []tls.Certificate{{
+			Certificate: [][]byte{der},
+			PrivateKey:  key,
+		}},
+		MinVersion: tls.VersionTLS12,
+	}
+}
+
+func TestSBEDialTimeoutBoundsTLSAndLogon(t *testing.T) {
+	const timeout = 150 * time.Millisecond
+
+	t.Run("dial_md_silent_tcp", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen tcp: %v", err)
+		}
+		done := make(chan struct{})
+		t.Cleanup(func() {
+			close(done)
+			_ = ln.Close()
+		})
+		go func() {
+			conn, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			<-done
+		}()
+
+		start := time.Now()
+		_, _, err = DialMD(context.Background(), MdDialOptions{
+			Endpoint:  ln.Addr().String(),
+			Token:     "tok",
+			TLSConfig: &tls.Config{InsecureSkipVerify: true},
+			Timeout:   timeout,
+		})
+		elapsed := time.Since(start)
+		assertTimeoutError(t, err)
+		if elapsed > time.Second {
+			t.Fatalf("DialMD took %v, expected <= 1s (timeout=%v)", elapsed, timeout)
+		}
+	})
+
+	t.Run("dial_md_silent_tls_logon", func(t *testing.T) {
+		rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen tcp: %v", err)
+		}
+		tlsLn := tls.NewListener(rawLn, newSelfSignedTLSConfig(t))
+		done := make(chan struct{})
+		t.Cleanup(func() {
+			close(done)
+			_ = tlsLn.Close()
+		})
+		go func() {
+			conn, aerr := tlsLn.Accept()
+			if aerr != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			if tc, ok := conn.(*tls.Conn); ok {
+				if herr := tc.Handshake(); herr != nil {
+					return
+				}
+			}
+			// Stay silent after TLS handshake; never reply to MdLogon.
+			<-done
+		}()
+
+		start := time.Now()
+		_, _, err = DialMD(context.Background(), MdDialOptions{
+			Endpoint:  rawLn.Addr().String(),
+			Token:     "tok",
+			TLSConfig: &tls.Config{InsecureSkipVerify: true},
+			Timeout:   timeout,
+		})
+		elapsed := time.Since(start)
+		assertTimeoutError(t, err)
+		if elapsed > time.Second {
+			t.Fatalf("DialMD took %v, expected <= 1s (timeout=%v)", elapsed, timeout)
+		}
+	})
+
+	t.Run("dial_oe_silent_tcp", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen tcp: %v", err)
+		}
+		done := make(chan struct{})
+		t.Cleanup(func() {
+			close(done)
+			_ = ln.Close()
+		})
+		go func() {
+			conn, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			<-done
+		}()
+
+		start := time.Now()
+		_, _, err = DialOE(context.Background(), OeDialOptions{
+			Endpoint:  ln.Addr().String(),
+			Account:   7,
+			Token:     "tok",
+			TLSConfig: &tls.Config{InsecureSkipVerify: true},
+			Timeout:   timeout,
+		})
+		elapsed := time.Since(start)
+		assertTimeoutError(t, err)
+		if elapsed > time.Second {
+			t.Fatalf("DialOE took %v, expected <= 1s (timeout=%v)", elapsed, timeout)
+		}
+	})
+
+	t.Run("dial_oe_silent_tls_negotiate", func(t *testing.T) {
+		rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen tcp: %v", err)
+		}
+		tlsLn := tls.NewListener(rawLn, newSelfSignedTLSConfig(t))
+		done := make(chan struct{})
+		t.Cleanup(func() {
+			close(done)
+			_ = tlsLn.Close()
+		})
+		go func() {
+			conn, aerr := tlsLn.Accept()
+			if aerr != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			if tc, ok := conn.(*tls.Conn); ok {
+				if herr := tc.Handshake(); herr != nil {
+					return
+				}
+			}
+			// Stay silent after TLS handshake; never reply to FIXP Negotiate.
+			<-done
+		}()
+
+		start := time.Now()
+		_, _, err = DialOE(context.Background(), OeDialOptions{
+			Endpoint:  rawLn.Addr().String(),
+			Account:   7,
+			Token:     "tok",
+			TLSConfig: &tls.Config{InsecureSkipVerify: true},
+			Timeout:   timeout,
+		})
+		elapsed := time.Since(start)
+		assertTimeoutError(t, err)
+		if elapsed > time.Second {
+			t.Fatalf("DialOE took %v, expected <= 1s (timeout=%v)", elapsed, timeout)
+		}
+	})
+
+	t.Run("dial_oe_silent_tls_establish", func(t *testing.T) {
+		rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen tcp: %v", err)
+		}
+		tlsLn := tls.NewListener(rawLn, newSelfSignedTLSConfig(t))
+		done := make(chan struct{})
+		t.Cleanup(func() {
+			close(done)
+			_ = tlsLn.Close()
+		})
+		go func() {
+			conn, aerr := tlsLn.Accept()
+			if aerr != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			p, rerr := ReadSOFH(conn)
+			if rerr != nil {
+				return
+			}
+			negMsg, derr := DecodeFIXP(p)
+			if derr != nil {
+				return
+			}
+			neg, ok := negMsg.(*FIXPNegotiate)
+			if !ok {
+				return
+			}
+			resp, err := (&FIXPNegotiationResponse{
+				SessionID:        neg.SessionID,
+				RequestTimestamp: neg.Timestamp,
+				ServerFlow:       FIXPFlowIdempotent,
+			}).Encode()
+			if err != nil {
+				return
+			}
+			frame, err := EncodeSOFH(resp)
+			if err != nil {
+				return
+			}
+			if _, err := conn.Write(frame); err != nil {
+				return
+			}
+			// Stay silent after NegotiationResponse; never reply to FIXP Establish.
+			<-done
+		}()
+
+		start := time.Now()
+		_, _, err = DialOE(context.Background(), OeDialOptions{
+			Endpoint:  rawLn.Addr().String(),
+			Account:   7,
+			Token:     "tok",
+			TLSConfig: &tls.Config{InsecureSkipVerify: true},
+			Timeout:   timeout,
+		})
+		elapsed := time.Since(start)
+		assertTimeoutError(t, err)
+		if elapsed > time.Second {
+			t.Fatalf("DialOE took %v, expected <= 1s (timeout=%v)", elapsed, timeout)
+		}
+	})
 }

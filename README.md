@@ -52,7 +52,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
   - Five of the eight packages (`types`, `auth`, `rest`, `fix`, `sbe`) use **zero third-party dependencies**, relying exclusively on the Go standard library (`net/http`, `crypto/tls`, `encoding/binary`, `math/big`).
   - Only `ws` (and `trading`/`book`, which wrap `ws`) depends on a single external module (`github.com/coder/websocket`).
 - **`context.Context` Everywhere**:
-  - Every network dial, handshake, HTTP request, and framed read/write honors `context.Context` cancellation and deadlines.
+  - Every network dial, handshake, HTTP request, and framed read/write honors `context.Context` cancellation and deadlines. Setting `Timeout` on `fix.DialOptions`, `sbe.MdDialOptions`, or `sbe.OeDialOptions` bounds TCP dial, TLS handshake, and logon/handshake (FIX Logon, SBE-MD MdLogon, SBE-OE FIXP Negotiate+Establish) while still honoring any shorter deadline already on `ctx`.
 - **Unified S1 Reason Codes (`0..36`) & Cancel Reasons (`0..12`)**:
   - Consistent rejection taxonomy across REST (`*types.APIError`, including optional `Param`, `Detail`, `Text`, `SubCode`, `RetryAfter` on HTTP `429` responses, and `PositionModeRejectReason()`), WebSocket (`ErrorMsg` / reject frames), FIX 4.4, SBE-MD (`MdLogonReject`, `SubscribeReject`), and SBE-OE (`OrderRejected`, `CancelRejected`, `ReplaceRejected`, `EdgeReject`, `TriggerRejected`, `MassCancelReport`) via `types.ReasonCode` and `types.ParseReasonCode`, including `PostOnlyWouldCross (32)`, `ReduceOnlyWouldIncrease (33)`, `ReasonUnknownPosition (34)`, `ReasonPositionSide (35)`, and `ReasonInvalidDisplayQty (36)`, plus `CancelReason` values `CancelReasonExpired (11)` and `CancelReasonPriceBand (12)`.
 - **Race-Tested and Concurrency-Safe**:
@@ -129,7 +129,7 @@ Handshake responses across every gateway (`rest.RunAnswer`, `ws.WelcomeMsg`, `fi
 Requires **Go 1.27** or newer (matching [`go.mod`](./go.mod)):
 
 ```sh
-go get github.com/quantstratum/xynthex-go@v0.11.1
+go get github.com/quantstratum/xynthex-go@v0.11.2
 ```
 
 ## Google Sign-In vs. Guest Bootstrap

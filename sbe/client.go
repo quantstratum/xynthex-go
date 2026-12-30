@@ -36,7 +36,11 @@ type MdDialOptions struct {
 	Endpoint  string
 	Token     string
 	TLSConfig *tls.Config
-	Timeout   time.Duration
+	// Timeout bounds TCP dial, TLS handshake, and the MdLogon handshake when
+	// positive. If ctx already carries a shorter deadline, the shorter deadline
+	// takes precedence. Post-logon reads use the negotiated heartbeat liveness
+	// timeout instead.
+	Timeout time.Duration
 }
 
 // MdClient is a connected SBE Market Data client.
@@ -58,6 +62,11 @@ type MdClient struct {
 
 // DialMD connects over TLS to the Xynthex SBE Market Data gateway and performs MdLogon.
 func DialMD(ctx context.Context, opts MdDialOptions) (*MdClient, *MdLogonAck, error) {
+	if opts.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
+		defer cancel()
+	}
 	endpoint := opts.Endpoint
 	if endpoint == "" {
 		endpoint = types.DefaultSBEMDEndp
@@ -263,7 +272,11 @@ type OeDialOptions struct {
 	KeepaliveInterval uint32 // milliseconds; defaults to 5000
 	SessionID         [16]byte
 	TLSConfig         *tls.Config
-	Timeout           time.Duration
+	// Timeout bounds TCP dial, TLS handshake, and the FIXP Negotiate + Establish
+	// handshake when positive. If ctx already carries a shorter deadline, the
+	// shorter deadline takes precedence. Post-logon reads use the negotiated
+	// keepalive liveness timeout instead.
+	Timeout time.Duration
 }
 
 // OEFrame is returned by OeClient.ReadFrame and holds either a FIXP session
@@ -296,6 +309,11 @@ type OeClient struct {
 // DialOE connects over TLS to the Xynthex SBE Order Entry gateway and completes
 // the FIXP Negotiate + Establish handshake (reading SessionInfo when sent).
 func DialOE(ctx context.Context, opts OeDialOptions) (*OeClient, *FIXPEstablishmentAck, error) {
+	if opts.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
+		defer cancel()
+	}
 	endpoint := opts.Endpoint
 	if endpoint == "" {
 		endpoint = types.DefaultSBEOEEndp
