@@ -1031,6 +1031,7 @@ const (
 )
 
 // APIError represents an HTTP error response from the Xynthex REST gateway.
+// RetryAfter is populated from the Retry-After header (whole seconds) on HTTP 429 responses.
 type APIError struct {
 	StatusCode int
 	Reason     string
@@ -1038,13 +1039,18 @@ type APIError struct {
 	Detail     string
 	Text       string
 	SubCode    *int
+	RetryAfter *int
 	Body       string
 }
 
 // Error implements the error interface.
 func (e *APIError) Error() string {
+	status := fmt.Sprintf("status %d", e.StatusCode)
+	if e.RetryAfter != nil {
+		status = fmt.Sprintf("status %d, retry after %ds", e.StatusCode, *e.RetryAfter)
+	}
 	if e.Reason != "" {
-		msg := fmt.Sprintf("xynthex api error (status %d): %s", e.StatusCode, e.Reason)
+		msg := fmt.Sprintf("xynthex api error (%s): %s", status, e.Reason)
 		if e.Text != "" {
 			msg += fmt.Sprintf(" (%s)", e.Text)
 		}
@@ -1056,7 +1062,7 @@ func (e *APIError) Error() string {
 		}
 		return msg
 	}
-	return fmt.Sprintf("xynthex api error (status %d): %s", e.StatusCode, e.Body)
+	return fmt.Sprintf("xynthex api error (%s): %s", status, e.Body)
 }
 
 // ReasonCode attempts to parse the structured S1 ReasonCode from Reason.

@@ -146,6 +146,9 @@ func (c *Client) doJSON(ctx context.Context, method, path string, query url.Valu
 			apiErr.Text = eb.Reports[0].Text
 			apiErr.SubCode = eb.Reports[0].SubCode
 		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			apiErr.RetryAfter = parseRetryAfterSeconds(resp.Header.Get("Retry-After"))
+		}
 		return apiErr
 	}
 
@@ -166,6 +169,23 @@ func (c *Client) doJSON(ctx context.Context, method, path string, query url.Valu
 
 func (c *Client) getJSON(ctx context.Context, path string, query url.Values, auth bool, out any) error {
 	return c.doJSON(ctx, http.MethodGet, path, query, auth, nil, out)
+}
+
+func parseRetryAfterSeconds(raw string) *int {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < '0' || trimmed[i] > '9' {
+			return nil
+		}
+	}
+	secs, err := strconv.Atoi(trimmed)
+	if err != nil {
+		return nil
+	}
+	return &secs
 }
 
 // AuthConfig fetches the public endpoint discovery document (GET /auth/config).

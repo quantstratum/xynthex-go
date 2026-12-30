@@ -212,6 +212,15 @@ func TestReasonCodes(t *testing.T) {
 	if got := refusedErr.Error(); got != "xynthex api error (status 422): BookRefused (InsufficientLiquidity)" {
 		t.Fatalf("unexpected refused APIError.Error(): %q", got)
 	}
+	retryAfter := 7
+	rateLimitErr := &APIError{
+		StatusCode: 429,
+		Reason:     "RateLimited",
+		RetryAfter: &retryAfter,
+	}
+	if got := rateLimitErr.Error(); got != "xynthex api error (status 429, retry after 7s): RateLimited" {
+		t.Fatalf("unexpected rate-limited APIError.Error(): %q", got)
+	}
 }
 
 func TestV114Enums(t *testing.T) {
