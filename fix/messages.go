@@ -187,6 +187,18 @@ type SequenceResetMessage struct {
 func (m *SequenceResetMessage) FIXMsgType() string { return MsgSequenceReset }
 func (m *SequenceResetMessage) Raw() *RawMessage   { return m.raw }
 
+// AccountReportStatusType (tag 20005) values on AccountReportStatus (35=U2).
+const (
+	AccountReportStatusGap uint32 = 0
+	AccountReportStatusEnd uint32 = 1
+)
+
+// LiquidationStatus (tag 20008) values on LiquidationReport (35=U3).
+const (
+	LiquidationStatusStarted uint32 = 0
+	LiquidationStatusEnded   uint32 = 1
+)
+
 // ExecutionReportMessage represents a parsed ExecutionReport (35=8).
 type ExecutionReportMessage struct {
 	Header
@@ -216,6 +228,10 @@ type ExecutionReportMessage struct {
 	LastLiquidity  string
 	OrdRejReason   string
 	OcoGroup       string
+	AdlLots        *uint64 // optional tag 20010: lots closed by ADL (nil on non-ADL reports)
+	AdlPosition    *int64  // optional tag 20011: signed position after ADL (nil on non-ADL reports)
+	AdlCash        string  // optional tag 20012: gross cash in quanta as signed integer text ("" on non-ADL reports)
+	AdlAtMark      *bool   // optional tag 20013: whether ADL executed at mark price (Y/N; nil on non-ADL reports)
 	Text           string
 	TransactTime   string
 	raw            *RawMessage
@@ -313,9 +329,12 @@ func (m *SecurityStatusMessage) Raw() *RawMessage   { return m.raw }
 // AccountReportStatusMessage represents a parsed AccountReportStatus (35=U2).
 type AccountReportStatusMessage struct {
 	Header
-	AccountReportReqID string
-	Text               string
-	raw                *RawMessage
+	AccountReportReqID      string
+	AccountReportStatusType uint32 // tag 20005: 0=gap, 1=end
+	AccountSeq              uint64 // tag 20002: oldest report kept in a gap, or through sequence at end
+	LatestAccountSeq        uint64 // tag 20007: latest account sequence number
+	Text                    string
+	raw                     *RawMessage
 }
 
 func (m *AccountReportStatusMessage) FIXMsgType() string { return MsgAccountReportStatus }
@@ -324,8 +343,12 @@ func (m *AccountReportStatusMessage) Raw() *RawMessage   { return m.raw }
 // LiquidationReportMessage represents a parsed LiquidationReport (35=U3).
 type LiquidationReportMessage struct {
 	Header
-	Text string
-	raw  *RawMessage
+	AccountSeq         uint64 // tag 20002: account report sequence number
+	LiquidationStatus  uint32 // tag 20008: 0=started or going on, 1=ended
+	LiquidationOutcome string // tag 20009: empty when a pass starts, e.g. "Open", "Uncovered"
+	TransactTime       string // tag 60
+	Text               string
+	raw                *RawMessage
 }
 
 func (m *LiquidationReportMessage) FIXMsgType() string { return MsgLiquidationReport }
@@ -427,6 +450,35 @@ func ParseMessage(raw *RawMessage) (Message, error) {
 				}
 			}
 		}
+		var adlLots *uint64
+		if s, ok := raw.Get(TagAdlLots); ok && s != "" {
+			v, err := strconv.ParseUint(s, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("fix tag %d uint64 %q: %w", TagAdlLots, s, err)
+			}
+			adlLots = &v
+		}
+		var adlPos *int64
+		if s, ok := raw.Get(TagAdlPosition); ok && s != "" {
+			v, err := strconv.ParseInt(s, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("fix tag %d int64 %q: %w", TagAdlPosition, s, err)
+			}
+			adlPos = &v
+		}
+		var adlAtMark *bool
+		if s, ok := raw.Get(TagAdlAtMark); ok && s != "" {
+			var v bool
+			switch s {
+			case "Y":
+				v = true
+			case "N":
+				v = false
+			default:
+				return nil, fmt.Errorf("fix tag %d bool %q: expected Y or N", TagAdlAtMark, s)
+			}
+			adlAtMark = &v
+		}
 		return &ExecutionReportMessage{
 			Header:         hdr,
 			OrderID:        raw.GetString(TagOrderID),
@@ -455,6 +507,10 @@ func ParseMessage(raw *RawMessage) (Message, error) {
 			LastLiquidity:  raw.GetString(TagLastLiquidityInd),
 			OrdRejReason:   raw.GetString(TagOrdRejReason),
 			OcoGroup:       raw.GetString(TagOcoGroup),
+			AdlLots:        adlLots,
+			AdlPosition:    adlPos,
+			AdlCash:        raw.GetString(TagAdlCash),
+			AdlAtMark:      adlAtMark,
 			Text:           raw.GetString(TagText),
 			TransactTime:   raw.GetString(TagTransactTime),
 			raw:            raw,
@@ -541,17 +597,44 @@ func ParseMessage(raw *RawMessage) (Message, error) {
 			raw:                   raw,
 		}, nil
 	case MsgAccountReportStatus:
+		statusType, err := raw.GetUint32(TagAccountReportStatusType)
+		if err != nil {
+			return nil, err
+		}
+		accountSeq, err := raw.GetUint64(TagAccountSeq)
+		if err != nil {
+			return nil, err
+		}
+		latestAccountSeq, err := raw.GetUint64(TagLatestAccountSeq)
+		if err != nil {
+			return nil, err
+		}
 		return &AccountReportStatusMessage{
-			Header:             hdr,
-			AccountReportReqID: raw.GetString(TagAccountReportReqID),
-			Text:               raw.GetString(TagText),
-			raw:                raw,
+			Header:                  hdr,
+			AccountReportReqID:      raw.GetString(TagAccountReportReqID),
+			AccountReportStatusType: statusType,
+			AccountSeq:              accountSeq,
+			LatestAccountSeq:        latestAccountSeq,
+			Text:                    raw.GetString(TagText),
+			raw:                     raw,
 		}, nil
 	case MsgLiquidationReport:
+		accountSeq, err := raw.GetUint64(TagAccountSeq)
+		if err != nil {
+			return nil, err
+		}
+		liqStatus, err := raw.GetUint32(TagLiquidationStatus)
+		if err != nil {
+			return nil, err
+		}
 		return &LiquidationReportMessage{
-			Header: hdr,
-			Text:   raw.GetString(TagText),
-			raw:    raw,
+			Header:             hdr,
+			AccountSeq:         accountSeq,
+			LiquidationStatus:  liqStatus,
+			LiquidationOutcome: raw.GetString(TagLiquidationOutcome),
+			TransactTime:       raw.GetString(TagTransactTime),
+			Text:               raw.GetString(TagText),
+			raw:                raw,
 		}, nil
 	default:
 		return &GenericMessage{Header: hdr, raw: raw}, nil

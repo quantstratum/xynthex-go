@@ -1442,3 +1442,342 @@ func TestFIXDialTimeoutBoundsTLSAndLogon(t *testing.T) {
 		}
 	})
 }
+
+func TestFIXLiquidationReportParsing(t *testing.T) {
+	ts := time.Date(2027, 1, 2, 7, 0, 0, 0, time.UTC)
+
+	t.Run("started_without_outcome", func(t *testing.T) {
+		frame, err := Encode(MsgLiquidationReport, 10, "XYNTHEX", "ACC7", ts, []Field{
+			{Tag: TagAccount, Value: "7"},
+			{Tag: TagAccountSeq, Value: "41"},
+			{Tag: TagOwnerSession, Value: "0"},
+			{Tag: TagLiquidationStatus, Value: "0"},
+			{Tag: TagTransactTime, Value: "20270102-07:00:00.000"},
+		})
+		if err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+		raw, err := Decode(frame)
+		if err != nil {
+			t.Fatalf("Decode: %v", err)
+		}
+		msg, err := ParseMessage(raw)
+		if err != nil {
+			t.Fatalf("ParseMessage: %v", err)
+		}
+		lr, ok := msg.(*LiquidationReportMessage)
+		if !ok {
+			t.Fatalf("expected *LiquidationReportMessage, got %T", msg)
+		}
+		if lr.AccountSeq != 41 {
+			t.Fatalf("AccountSeq = %d, want 41", lr.AccountSeq)
+		}
+		if lr.LiquidationStatus != LiquidationStatusStarted {
+			t.Fatalf("LiquidationStatus = %d, want %d", lr.LiquidationStatus, LiquidationStatusStarted)
+		}
+		if lr.LiquidationOutcome != "" {
+			t.Fatalf("LiquidationOutcome = %q, want empty", lr.LiquidationOutcome)
+		}
+		if lr.TransactTime != "20270102-07:00:00.000" {
+			t.Fatalf("TransactTime = %q, want 20270102-07:00:00.000", lr.TransactTime)
+		}
+		if lr.Raw() != raw {
+			t.Fatalf("Raw() did not return original RawMessage")
+		}
+	})
+
+	t.Run("going_on_with_open_outcome", func(t *testing.T) {
+		frame, err := Encode(MsgLiquidationReport, 11, "XYNTHEX", "ACC7", ts, []Field{
+			{Tag: TagAccountSeq, Value: "42"},
+			{Tag: TagLiquidationStatus, Value: "0"},
+			{Tag: TagLiquidationOutcome, Value: "Open"},
+		})
+		if err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+		raw, err := Decode(frame)
+		if err != nil {
+			t.Fatalf("Decode: %v", err)
+		}
+		msg, err := ParseMessage(raw)
+		if err != nil {
+			t.Fatalf("ParseMessage: %v", err)
+		}
+		lr, ok := msg.(*LiquidationReportMessage)
+		if !ok {
+			t.Fatalf("expected *LiquidationReportMessage, got %T", msg)
+		}
+		if lr.AccountSeq != 42 || lr.LiquidationStatus != LiquidationStatusStarted || lr.LiquidationOutcome != "Open" {
+			t.Fatalf("unexpected LiquidationReportMessage: %+v", lr)
+		}
+		if lr.Raw() != raw {
+			t.Fatalf("Raw() did not return original RawMessage")
+		}
+	})
+
+	t.Run("ended_with_uncovered_outcome", func(t *testing.T) {
+		frame, err := Encode(MsgLiquidationReport, 12, "XYNTHEX", "ACC7", ts, []Field{
+			{Tag: TagAccountSeq, Value: "43"},
+			{Tag: TagLiquidationStatus, Value: "1"},
+			{Tag: TagLiquidationOutcome, Value: "Uncovered"},
+			{Tag: TagTransactTime, Value: "20270102-07:00:01.000"},
+		})
+		if err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+		raw, err := Decode(frame)
+		if err != nil {
+			t.Fatalf("Decode: %v", err)
+		}
+		msg, err := ParseMessage(raw)
+		if err != nil {
+			t.Fatalf("ParseMessage: %v", err)
+		}
+		lr, ok := msg.(*LiquidationReportMessage)
+		if !ok {
+			t.Fatalf("expected *LiquidationReportMessage, got %T", msg)
+		}
+		if lr.AccountSeq != 43 || lr.LiquidationStatus != LiquidationStatusEnded || lr.LiquidationOutcome != "Uncovered" {
+			t.Fatalf("unexpected LiquidationReportMessage: %+v", lr)
+		}
+		if lr.Raw() != raw {
+			t.Fatalf("Raw() did not return original RawMessage")
+		}
+	})
+}
+
+func TestFIXAccountReportStatusParsing(t *testing.T) {
+	ts := time.Date(2027, 1, 2, 7, 0, 0, 0, time.UTC)
+
+	t.Run("end_marker", func(t *testing.T) {
+		frame, err := Encode(MsgAccountReportStatus, 20, "XYNTHEX", "ACC7", ts, []Field{
+			{Tag: TagAccountReportReqID, Value: "REQ-9"},
+			{Tag: TagAccountReportStatusType, Value: "1"},
+			{Tag: TagAccountSeq, Value: "9"},
+			{Tag: TagLatestAccountSeq, Value: "9"},
+		})
+		if err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+		raw, err := Decode(frame)
+		if err != nil {
+			t.Fatalf("Decode: %v", err)
+		}
+		msg, err := ParseMessage(raw)
+		if err != nil {
+			t.Fatalf("ParseMessage: %v", err)
+		}
+		st, ok := msg.(*AccountReportStatusMessage)
+		if !ok {
+			t.Fatalf("expected *AccountReportStatusMessage, got %T", msg)
+		}
+		if st.AccountReportReqID != "REQ-9" {
+			t.Fatalf("AccountReportReqID = %q, want REQ-9", st.AccountReportReqID)
+		}
+		if st.AccountReportStatusType != AccountReportStatusEnd {
+			t.Fatalf("AccountReportStatusType = %d, want %d", st.AccountReportStatusType, AccountReportStatusEnd)
+		}
+		if st.AccountSeq != 9 {
+			t.Fatalf("AccountSeq = %d, want 9", st.AccountSeq)
+		}
+		if st.LatestAccountSeq != 9 {
+			t.Fatalf("LatestAccountSeq = %d, want 9", st.LatestAccountSeq)
+		}
+		if st.Raw() != raw {
+			t.Fatalf("Raw() did not return original RawMessage")
+		}
+	})
+
+	t.Run("gap_marker", func(t *testing.T) {
+		frame, err := Encode(MsgAccountReportStatus, 21, "XYNTHEX", "ACC7", ts, []Field{
+			{Tag: TagAccountReportReqID, Value: "REQ-GAP"},
+			{Tag: TagAccountReportStatusType, Value: "0"},
+			{Tag: TagAccountSeq, Value: "5"},
+		})
+		if err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+		raw, err := Decode(frame)
+		if err != nil {
+			t.Fatalf("Decode: %v", err)
+		}
+		msg, err := ParseMessage(raw)
+		if err != nil {
+			t.Fatalf("ParseMessage: %v", err)
+		}
+		st, ok := msg.(*AccountReportStatusMessage)
+		if !ok {
+			t.Fatalf("expected *AccountReportStatusMessage, got %T", msg)
+		}
+		if st.AccountReportReqID != "REQ-GAP" {
+			t.Fatalf("AccountReportReqID = %q, want REQ-GAP", st.AccountReportReqID)
+		}
+		if st.AccountReportStatusType != AccountReportStatusGap {
+			t.Fatalf("AccountReportStatusType = %d, want %d", st.AccountReportStatusType, AccountReportStatusGap)
+		}
+		if st.AccountSeq != 5 {
+			t.Fatalf("AccountSeq = %d, want 5", st.AccountSeq)
+		}
+		if st.LatestAccountSeq != 0 {
+			t.Fatalf("LatestAccountSeq = %d, want 0", st.LatestAccountSeq)
+		}
+		if st.Raw() != raw {
+			t.Fatalf("Raw() did not return original RawMessage")
+		}
+	})
+}
+
+func TestFIXExecutionReportADLParsing(t *testing.T) {
+	ts := time.Date(2027, 1, 2, 7, 0, 0, 0, time.UTC)
+
+	t.Run("adl_at_mark_negative_position", func(t *testing.T) {
+		frame, err := Encode(MsgExecutionReport, 30, "XYNTHEX", "ACC7", ts, []Field{
+			{Tag: TagOrderID, Value: "NONE"},
+			{Tag: TagExecID, Value: "99.0"},
+			{Tag: TagExecType, Value: "F"},
+			{Tag: TagOrdStatus, Value: "2"},
+			{Tag: TagSymbol, Value: "XYZ-PERP"},
+			{Tag: TagSide, Value: "2"},
+			{Tag: TagLastQty, Value: "10"},
+			{Tag: TagLeavesQty, Value: "0"},
+			{Tag: TagCumQty, Value: "0"},
+			{Tag: TagAvgPx, Value: "0"},
+			{Tag: TagAdlLots, Value: "10"},
+			{Tag: TagAdlPosition, Value: "-5"},
+			{Tag: TagAdlCash, Value: "-1234567"},
+			{Tag: TagAdlAtMark, Value: "Y"},
+			{Tag: TagOwnerSession, Value: "0"},
+			{Tag: TagText, Value: "AutoDeleverage"},
+		})
+		if err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+		raw, err := Decode(frame)
+		if err != nil {
+			t.Fatalf("Decode: %v", err)
+		}
+		msg, err := ParseMessage(raw)
+		if err != nil {
+			t.Fatalf("ParseMessage: %v", err)
+		}
+		er, ok := msg.(*ExecutionReportMessage)
+		if !ok {
+			t.Fatalf("expected *ExecutionReportMessage, got %T", msg)
+		}
+		if er.AdlLots == nil || *er.AdlLots != 10 {
+			t.Fatalf("AdlLots = %v, want 10", er.AdlLots)
+		}
+		if er.AdlPosition == nil || *er.AdlPosition != -5 {
+			t.Fatalf("AdlPosition = %v, want -5", er.AdlPosition)
+		}
+		if er.AdlCash != "-1234567" {
+			t.Fatalf("AdlCash = %q, want -1234567", er.AdlCash)
+		}
+		if er.AdlAtMark == nil || !*er.AdlAtMark {
+			t.Fatalf("AdlAtMark = %v, want true", er.AdlAtMark)
+		}
+		if er.Raw() != raw {
+			t.Fatalf("Raw() did not return original RawMessage")
+		}
+	})
+
+	t.Run("adl_not_at_mark_closed_to_zero", func(t *testing.T) {
+		frame, err := Encode(MsgExecutionReport, 31, "XYNTHEX", "ACC7", ts, []Field{
+			{Tag: TagOrderID, Value: "NONE"},
+			{Tag: TagExecID, Value: "100.0"},
+			{Tag: TagExecType, Value: "F"},
+			{Tag: TagOrdStatus, Value: "2"},
+			{Tag: TagSymbol, Value: "XYZ-PERP"},
+			{Tag: TagSide, Value: "1"},
+			{Tag: TagLastQty, Value: "5"},
+			{Tag: TagAdlLots, Value: "5"},
+			{Tag: TagAdlPosition, Value: "0"},
+			{Tag: TagAdlCash, Value: "500000"},
+			{Tag: TagAdlAtMark, Value: "N"},
+		})
+		if err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+		raw, err := Decode(frame)
+		if err != nil {
+			t.Fatalf("Decode: %v", err)
+		}
+		msg, err := ParseMessage(raw)
+		if err != nil {
+			t.Fatalf("ParseMessage: %v", err)
+		}
+		er, ok := msg.(*ExecutionReportMessage)
+		if !ok {
+			t.Fatalf("expected *ExecutionReportMessage, got %T", msg)
+		}
+		if er.AdlLots == nil || *er.AdlLots != 5 {
+			t.Fatalf("AdlLots = %v, want 5", er.AdlLots)
+		}
+		if er.AdlPosition == nil || *er.AdlPosition != 0 {
+			t.Fatalf("AdlPosition = %v, want 0", er.AdlPosition)
+		}
+		if er.AdlCash != "500000" {
+			t.Fatalf("AdlCash = %q, want 500000", er.AdlCash)
+		}
+		if er.AdlAtMark == nil || *er.AdlAtMark {
+			t.Fatalf("AdlAtMark = %v, want false", er.AdlAtMark)
+		}
+	})
+
+	t.Run("ordinary_execution_report_has_no_adl_fields", func(t *testing.T) {
+		frame, err := Encode(MsgExecutionReport, 32, "XYNTHEX", "ACC7", ts, []Field{
+			{Tag: TagOrderID, Value: "500"},
+			{Tag: TagClOrdID, Value: "1001"},
+			{Tag: TagExecID, Value: "1"},
+			{Tag: TagExecType, Value: "F"},
+			{Tag: TagOrdStatus, Value: "2"},
+			{Tag: TagSymbol, Value: "XYZ-PERP"},
+			{Tag: TagSide, Value: "1"},
+			{Tag: TagLastQty, Value: "10"},
+			{Tag: TagLastPx, Value: "100.00"},
+			{Tag: TagLeavesQty, Value: "0"},
+			{Tag: TagCumQty, Value: "10"},
+		})
+		if err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+		raw, err := Decode(frame)
+		if err != nil {
+			t.Fatalf("Decode: %v", err)
+		}
+		msg, err := ParseMessage(raw)
+		if err != nil {
+			t.Fatalf("ParseMessage: %v", err)
+		}
+		er, ok := msg.(*ExecutionReportMessage)
+		if !ok {
+			t.Fatalf("expected *ExecutionReportMessage, got %T", msg)
+		}
+		if er.AdlLots != nil || er.AdlPosition != nil || er.AdlCash != "" || er.AdlAtMark != nil {
+			t.Fatalf("expected no ADL fields on ordinary ExecutionReport, got lots=%v pos=%v cash=%q atMark=%v",
+				er.AdlLots, er.AdlPosition, er.AdlCash, er.AdlAtMark)
+		}
+		if er.Raw() != raw {
+			t.Fatalf("Raw() did not return original RawMessage")
+		}
+	})
+
+	t.Run("invalid_adl_at_mark_returns_error", func(t *testing.T) {
+		frame, err := Encode(MsgExecutionReport, 33, "XYNTHEX", "ACC7", ts, []Field{
+			{Tag: TagOrderID, Value: "NONE"},
+			{Tag: TagExecType, Value: "F"},
+			{Tag: TagOrdStatus, Value: "2"},
+			{Tag: TagAdlAtMark, Value: "X"},
+		})
+		if err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+		raw, err := Decode(frame)
+		if err != nil {
+			t.Fatalf("Decode: %v", err)
+		}
+		if _, err := ParseMessage(raw); err == nil {
+			t.Fatalf("expected error for invalid AdlAtMark value")
+		}
+	})
+}
