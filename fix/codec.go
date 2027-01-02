@@ -93,15 +93,23 @@ const (
 	TagLastLiquidityInd        = 851
 
 	// Xynthex custom tags (20001..20021).
-	TagCancelOnDisconnect = 20001
-	TagAccountSeq         = 20002
-	TagAccountReportReqID = 20003
-	TagFromAccountSeq     = 20004
-	TagOwnerSession       = 20006
-	TagCashDecimals       = 20017
-	TagXYZQuantum         = 20018
-	TagTriggerSource      = 20019
-	TagOcoGroup           = 20021
+	TagCancelOnDisconnect      = 20001
+	TagAccountSeq              = 20002
+	TagAccountReportReqID      = 20003
+	TagFromAccountSeq          = 20004
+	TagAccountReportStatusType = 20005
+	TagOwnerSession            = 20006
+	TagLatestAccountSeq        = 20007
+	TagLiquidationStatus       = 20008
+	TagLiquidationOutcome      = 20009
+	TagAdlLots                 = 20010
+	TagAdlPosition             = 20011
+	TagAdlCash                 = 20012
+	TagAdlAtMark               = 20013
+	TagCashDecimals            = 20017
+	TagXYZQuantum              = 20018
+	TagTriggerSource           = 20019
+	TagOcoGroup                = 20021
 )
 
 // FIX 4.4 MsgType (35) constants.
